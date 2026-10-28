@@ -14,7 +14,7 @@ function assignChip(db, chipId, platformId) {
   let replacedAsic = null
   const target = platformId || null
   if (target) {
-    const p = db.prepare('SELECT id FROM platforms WHERE id=?').get(target)
+    const p = db.prepare('SELECT id, project FROM platforms WHERE id=?').get(target)
     if (!p) {
       const err = new Error('平台不存在: ' + target)
       err.status = 404
@@ -22,12 +22,16 @@ function assignChip(db, chipId, platformId) {
     }
     const cur = db.prepare('SELECT id, asic_id FROM chips WHERE platform_id=? AND id<>?').get(target, chipId)
     if (cur) {
-      // 目标平台已有其他芯片 → 顶替者移入未分配
+      // 目标平台已有其他芯片 → 顶替者移入未分配（project 保留其原项目）
       db.prepare("UPDATE chips SET platform_id=NULL, updated_at=datetime('now','localtime') WHERE id=?").run(cur.id)
       replacedAsic = cur.asic_id
     }
+    // 绑定：chip.project 跟随目标平台 project
+    db.prepare("UPDATE chips SET platform_id=?, project=?, updated_at=datetime('now','localtime') WHERE id=?").run(target, p.project, chipId)
+  } else {
+    // 解除绑定：保持 chip.project 不变（芯片仍归属该项目库存）
+    db.prepare("UPDATE chips SET platform_id=?, updated_at=datetime('now','localtime') WHERE id=?").run(null, chipId)
   }
-  db.prepare("UPDATE chips SET platform_id=?, updated_at=datetime('now','localtime') WHERE id=?").run(target, chipId)
   return replacedAsic
 }
 
@@ -54,19 +58,21 @@ router.get('/:id', (req, res) => {
 
 // 新增芯片（platformId 可为空，表示未分配平台）
 router.post('/', (req, res) => {
-  const { platformId, slot, serial, type, status, remark, asicId, uuid, mbistResult, ftStatus, sltStatus } = req.body;
+  const { platformId, slot, serial, type, status, remark, asicId, uuid, mbistResult, ftStatus, sltStatus, project } = req.body;
 
   const db = getDB();
   // 如果指定了平台，验证平台存在
+  let effectiveProject = project || (process.env.DEFAULT_PROJECT || 'DEFAULT-PROJECT')
   if (platformId) {
-    const exists = db.prepare('SELECT * FROM platforms WHERE id=?').get(platformId);
+    const exists = db.prepare('SELECT project FROM platforms WHERE id=?').get(platformId);
     if (!exists) return res.status(404).json({ error: 'Platform not found' });
+    effectiveProject = exists.project
   }
 
   const result = db.prepare(`
-    INSERT INTO chips (platform_id, slot, serial, type, status, remark, asic_id, uuid, mbist_result, ft_status, slt_status)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?)
-  `).run(platformId || null, slot || '', serial || '', type || '', status || 'idle', remark || '', asicId || '', uuid || '', mbistResult || '', ftStatus || '', sltStatus || '');
+    INSERT INTO chips (platform_id, slot, serial, type, status, remark, asic_id, uuid, mbist_result, ft_status, slt_status, project)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+  `).run(platformId || null, slot || '', serial || '', type || '', status || 'idle', remark || '', asicId || '', uuid || '', mbistResult || '', ftStatus || '', sltStatus || '', effectiveProject);
 
   // 新建即绑定平台时，同样保持“一平台一芯片”
   let replacedAsic = null

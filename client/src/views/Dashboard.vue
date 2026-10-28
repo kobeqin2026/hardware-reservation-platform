@@ -71,11 +71,23 @@
               <span v-if="p.config?.jtag_box" class="jtag-on" :title="p.config.jtag_ip ? ('JTAG IP: ' + p.config.jtag_ip) : ''">{{ p.config.jtag_box }}<template v-if="p.config.jtag_ip"> · {{ p.config.jtag_ip }}</template></span>
               <span v-else class="jtag-empty">未连接</span>
             </div>
+            <div class="platform-asic">
+              <span class="asic-label">ASIC:</span>
+              <span v-if="boundAsicId(p)" class="asic-on" :title="boundAsicId(p)">{{ boundAsicId(p) }}</span>
+              <span v-else class="asic-empty">未绑定</span>
+            </div>
             <div class="platform-status">{{ statusLabel(p.status) }}</div>
             <div class="platform-teams" v-if="p.activeTeams && p.activeTeams.length">
               <div class="team-row" v-for="t in p.activeTeams" :key="t.team_id">
                 <span class="team-owner" :style="{color: teamColor(t.team_id)}">{{ t.team_name }}</span>
               </div>
+            </div>
+            <div class="platform-queue">
+              <template v-if="queueForPlatform(p)">
+                <span class="queue-status" :style="{color: teamColor(queueForPlatform(p).team_id)}">排队中: {{ queueForPlatform(p).team_name }}</span>
+                <el-button v-if="isAdmin || queueForPlatform(p).team_id === currentUserName" size="mini" type="warning" plain @click.stop="handleUnqueue(queueForPlatform(p))">取消排队</el-button>
+              </template>
+              <el-button v-else-if="canQueuePlatform(p)" size="mini" type="primary" plain @click.stop="openQueueDialog(p)">排队</el-button>
             </div>
           </div>
         </el-col>
@@ -91,8 +103,14 @@
         <el-table-column prop="platform_label" label="平台" width="72" />
         <el-table-column prop="team_name" label="团队" width="110" />
         <el-table-column prop="owner" label="负责人" width="80" />
-        <el-table-column prop="purpose" label="用途" min-width="180" />
+        <el-table-column prop="purpose" label="理由" min-width="180" />
         <el-table-column prop="started_at" label="开始时间" width="150" />
+        <el-table-column label="预约到期" width="150">
+          <template #default="{row}">
+            <span v-if="row.reserve_end_at" style="color:#E6A23C;font-variant-numeric:tabular-nums;">{{ row.reserve_end_at }}</span>
+            <span v-else style="color:#999;">长期</span>
+          </template>
+        </el-table-column>
         <el-table-column label="操作" width="100">
           <template #default="{row}">
             <el-button v-if="canReleaseReservation(row)" type="danger" size="small" @click="handleRelease(row)" :disabled="row._noReservation">{{ row._noReservation ? '无预约' : '释放' }}</el-button>
@@ -112,8 +130,14 @@
         <el-table-column prop="platform_label" label="平台" width="72" />
         <el-table-column prop="team_name" label="团队" width="110" />
         <el-table-column prop="owner" label="负责人" width="80" />
-        <el-table-column prop="purpose" label="用途" min-width="160" show-overflow-tooltip />
+        <el-table-column prop="purpose" label="理由" min-width="160" show-overflow-tooltip />
         <el-table-column prop="started_at" label="新建预约时间" width="160" />
+        <el-table-column label="预约到期时间" width="160">
+          <template #default="{row}">
+            <span v-if="row.reserve_end_at" style="color:#E6A23C;font-variant-numeric:tabular-nums;">{{ row.reserve_end_at }}</span>
+            <span v-else style="color:#999;">—</span>
+          </template>
+        </el-table-column>
         <el-table-column label="释放预约时间" width="160">
           <template #default="{row}">
             <span v-if="row.ended_at">{{ row.ended_at }}</span>
@@ -185,13 +209,74 @@
         <el-form-item label="负责人">
           <el-input :model-value="reserveTeamOwner" disabled placeholder="自动获取" />
         </el-form-item>
-        <el-form-item label="用途">
-          <el-input v-model="reserveForm.purpose" type="textarea" :rows="2" placeholder="测试用途描述" />
+        <el-form-item label="预约方式">
+          <el-radio-group v-model="reserveForm.mode">
+            <el-radio-button value="hourly">按小时预约</el-radio-button>
+            <el-radio-button value="longterm">长期预约</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item v-if="reserveForm.mode === 'hourly'" label="时长(小时)">
+          <div style="width:100%;">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <el-input-number v-model="reserveForm.hours" :min="1" :max="24" size="small" controls-position="right" />
+              <span style="font-size:12px;color:#8b93a7;">小时后自动释放（最长24小时）</span>
+            </div>
+            <div style="margin-top:6px;font-size:12px;color:#4f8cff;font-variant-numeric:tabular-nums;">
+              预计 {{ reserveEndPreview }} 自动释放，到期后需重新预约
+            </div>
+          </div>
+        </el-form-item>
+        <el-form-item v-else label="说明">
+          <span style="font-size:12px;color:#8b93a7;">长期预约不自动释放，到期需手动释放</span>
+        </el-form-item>
+        <el-form-item label="理由" :required="reserveForm.mode === 'longterm'">
+          <el-input v-model="reserveForm.purpose" type="textarea" :rows="2" :placeholder="reserveForm.mode === 'longterm' ? '请填写预约理由（必填）' : '测试用途描述（可选）'" />
         </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="showReserveDialog = false">取消</el-button>
         <el-button type="primary" @click="handleReserve" :loading="reserving">确定</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 排队预约对话框 -->
+    <el-dialog v-model="showQueueDialog" title="排队预约" width="500px">
+      <el-form :model="queueForm" label-width="80px">
+        <el-form-item label="平台">
+          <el-input :model-value="queuePlatformRef?.label" disabled />
+        </el-form-item>
+        <el-form-item label="团队">
+          <el-select v-model="queueForm.teamId" style="width:100%" placeholder="选择团队" :disabled="isOwner">
+            <el-option v-for="t in allTeams" :key="t.id" :label="t.display_name" :value="t.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="预约方式">
+          <el-radio-group v-model="queueForm.mode">
+            <el-radio-button value="hourly">按小时接替</el-radio-button>
+            <el-radio-button value="longterm">长期</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item v-if="queueForm.mode === 'hourly'" label="时长(小时)">
+          <div style="width:100%;">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <el-input-number v-model="queueForm.hours" :min="1" :max="24" size="small" controls-position="right" />
+              <span style="font-size:12px;color:#8b93a7;">接替后自动释放（最长24小时）</span>
+            </div>
+            <div style="margin-top:6px;font-size:12px;color:#4f8cff;font-variant-numeric:tabular-nums;">
+              平台释放后，预计 {{ queueEndPreview }} 释放
+            </div>
+          </div>
+        </el-form-item>
+        <el-form-item v-else label="说明">
+          <span style="font-size:12px;color:#8b93a7;">长期接替不自动释放，到期需手动释放</span>
+        </el-form-item>
+        <el-form-item label="理由">
+          <el-input v-model="queueForm.purpose" type="textarea" :rows="2" placeholder="排队理由（可选）" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="showQueueDialog = false">取消</el-button>
+        <el-button type="primary" @click="handleQueue" :loading="queuing">确定排队</el-button>
       </template>
     </el-dialog>
   </div>
@@ -203,7 +288,8 @@ import { Plus } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   getOverview, getStats, getStages, switchStage,
-  getPlatforms, reservePlatform, releaseReservation, getLogs, getReservationHistory
+  getPlatforms, reservePlatform, releaseReservation, getLogs, getReservationHistory,
+  queueReservation, unqueueReservation
 } from '@/api'
 
 const currentProject = inject('currentProject', ref(''))
@@ -248,6 +334,7 @@ function getCurrentUser() {
 
 const platforms = ref([])
 const activeReservations = ref([])
+const queuedReservations = ref([])
 const reservationHistory = ref([])
 // 历史记录分页: 每页固定 10 条, 其余翻页显示
 const HISTORY_PAGE_SIZE = 10
@@ -280,6 +367,72 @@ const canReleaseReservation = computed(() => (row) => {
   return isOwner.value && row.team_id === currentUserName.value
 })
 
+// ---- 排队预约: 对"即将释放"的使用中平台提前排队, 一个平台仅一个团队 ----
+const showQueueDialog = ref(false)
+const queuePlatformRef = ref(null)
+const queuing = ref(false)
+const queueForm = reactive({ teamId: '', purpose: '', owner: '', mode: 'hourly', hours: 24 })
+// 某平台当前是否已有团队排队
+const queueForPlatform = computed(() => (p) => queuedReservations.value.find(q => q.platform_id === p.id) || null)
+// 是否可对该平台排队: 仅使用中(即将释放) + 有权限 + 无队。
+// 允许当前正在使用该平台的同一 domain(owner)继续排队同一平台，便于自动释放后延续使用。
+const canQueuePlatform = computed(() => (p) => {
+  if (queueForPlatform.value(p)) return false
+  if (!p || p.status !== 'in_use') return false
+  if (!canManageReservations.value) return false
+  // 仅"即将释放"(当前有带到期时间的活跃预约)的平台可排队; 长期预约(无 reserve_end_at)不自动释放, 不可排队。
+  const willRelease = activeReservations.value.some(r => r.platform_id === p.id && r.reserve_end_at)
+  if (!willRelease) return false
+  return true
+})
+// 排队后接替的使用时长预览
+const queueEndPreview = computed(() => {
+  if (queueForm.mode !== 'hourly') return ''
+  const h = Number(queueForm.hours) || 0
+  return fmtLocalDT(new Date(Date.now() + h * 3600 * 1000)).slice(0, 16)
+})
+function openQueueDialog(p) {
+  queuePlatformRef.value = p
+  queueForm.teamId = ''
+  queueForm.purpose = ''
+  queueForm.owner = ''
+  queueForm.mode = 'hourly'
+  queueForm.hours = 24
+  // owner 锁定本团队
+  if (isOwner.value && currentUserRef.value && currentUserRef.value.name) queueForm.teamId = currentUserRef.value.name
+  showQueueDialog.value = true
+}
+async function handleQueue() {
+  if (!queueForm.teamId) { ElMessage.warning('请选择团队'); return }
+  queuing.value = true
+  try {
+    const team = allTeams.value.find(t => t.id === queueForm.teamId)
+    const owner = team ? (team.owners || '').split(',')[0] : queueForm.teamId
+    let reserveEndAt = null
+    if (queueForm.mode === 'hourly') {
+      reserveEndAt = fmtLocalDT(new Date(Date.now() + (Number(queueForm.hours) || 0) * 3600 * 1000))
+    }
+    await queueReservation(queueForm.teamId, queuePlatformRef.value.id, queueForm.purpose, owner, reserveEndAt)
+    ElMessage.success('已排队，平台释放后将自动接替')
+    showQueueDialog.value = false
+    await loadAll()
+  } catch(e) {
+    ElMessage.error('排队失败：' + (e.response?.data?.error || e.message))
+  } finally {
+    queuing.value = false
+  }
+}
+async function handleUnqueue(q) {
+  try {
+    await ElMessageBox.confirm(`确定取消 ${q.platform_id} 的排队？`, '确认')
+    await unqueueReservation(q.id)
+    ElMessage.success('已取消排队')
+    await loadAll()
+  } catch(e) {
+    if (e !== 'cancel') ElMessage.error('取消排队失败')
+  }
+}
+
 // 统一团队色卡（与 TeamView.vue 预分配保持一致）
 const TEAM_COLOR_MAP = {
   hbm: '#F97316', ucie: '#84CC16', jtag: '#0891B2', swtool: '#0369A1',
@@ -293,11 +446,34 @@ function teamColor(teamId) {
   return TEAM_COLOR_MAP[teamId] || '#409EFF'
 }
 
+// 平台卡片的 ASIC ID：取绑定到该平台(platform_id===p.id)的芯片的 asic_id；未绑定则空。
+// 数据来自 GET /api/platforms 返回的 p.chips（与 ChipInfo 页同源：已绑定本平台 + 本项目的未分配芯片）。
+function boundAsicId(p) {
+  const chips = p?.chips || []
+  const boundChip = chips.find(c => c.platform_id === p.id && c.asic_id)
+  return boundChip ? boundChip.asic_id : ''
+}
+
 const reserveForm = reactive({
   teamId: '',
   platformId: '',
   owner: '',
-  purpose: ''
+  purpose: '',
+  mode: 'hourly',        // 'hourly' = 按小时自动释放 | 'longterm' = 长期(需理由, 手动释放)
+  hours: 24              // 按小时时长(1-24), 默认24
+})
+
+// 日期格式化：本地 YYYY-MM-DD HH:MM:SS（与后端 datetime('now','localtime') 同格式）
+function fmtLocalDT(d) {
+  const p = n => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+}
+
+// 按小时预约的到期时间预览
+const reserveEndPreview = computed(() => {
+  if (reserveForm.mode !== 'hourly') return ''
+  const h = Number(reserveForm.hours) || 0
+  return fmtLocalDT(new Date(Date.now() + h * 3600 * 1000)).slice(0, 16)
 })
 
 // 负责人跟随所选团队自动填充
@@ -373,10 +549,16 @@ async function loadAll() {
     ])
 
     const ov = overviewRes.data
-    activeReservations.value = ov.activeReservations || []
+    // 数据隔离(2026-10-09): /overview 的 activeReservations 是全库所有项目的活跃预约, 必须按 currentProject 过滤,
+    // 否则任何项目页面都会显示其他项目的活跃预约(如主项目的排期跑到派生项目页面上)。
+    // (平台详情/历史/活跃摘要接口都已按项目过滤, 唯独 /overview 未过滤, 故在前端这里补齐。)
+    const projOf = {}
+    for (const p of (platformRes.data.platforms || [])) projOf[p.id] = p.project
+    activeReservations.value = (ov.activeReservations || []).filter(r => (projOf[r.platform_id] || '') === currentProject.value)
+    queuedReservations.value = (ov.queuedReservations || []).filter(q => (projOf[q.platform_id] || '') === currentProject.value)
     reservationHistory.value = historyRes.data?.items || []
     historyPage.value = 1
-    const inUsePlats = platformRes.data.platforms.filter(p => p.status === 'in_use' && !ov.activeReservations?.some(r => r.platform_id === p.id))
+    const inUsePlats = platformRes.data.platforms.filter(p => (p.project || '') === currentProject.value && p.status === 'in_use' && !activeReservations.value.some(r => r.platform_id === p.id))
     for (const p of inUsePlats) {
       const activeTeam = p.activeTeams?.[0]
       activeReservations.value.push({
@@ -477,6 +659,8 @@ async function openReserveDialog() {
   reserveForm.platformId = ''
   reserveForm.purpose = ''
   reserveForm.owner = ''
+  reserveForm.mode = 'hourly'
+  reserveForm.hours = 24
   // 根据登录用户名自动匹配团队（用户名=团队ID），匹配不到则为空手动选择；owner 锁定本团队
   const cu = currentUserRef.value
   if (cu && cu.name) {
@@ -496,13 +680,26 @@ async function handleReserve() {
     // 自动从选中的团队取负责人
     const team = allTeams.value.find(t => t.id === reserveForm.teamId)
     const owner = team ? (team.owners || '').split(',')[0] : reserveForm.teamId
-    await reservePlatform(reserveForm.teamId, reserveForm.platformId, reserveForm.purpose, owner)
-    ElMessage.success('预约成功')
+    // 按小时预约：到期自动释放时间 = 当前 + 小时数(最长24h)；长期预约(不限期)必须填理由
+    let reserveEndAt = null
+    if (reserveForm.mode === 'hourly') {
+      const h = Number(reserveForm.hours) || 0
+      reserveEndAt = fmtLocalDT(new Date(Date.now() + h * 3600 * 1000))
+    } else {
+      if (!(reserveForm.purpose || '').trim()) {
+        ElMessage.warning('长期预约必须填写理由')
+        return
+      }
+    }
+    await reservePlatform(reserveForm.teamId, reserveForm.platformId, reserveForm.purpose, owner, reserveEndAt)
+    ElMessage.success(reserveEndAt ? `预约成功，${reserveForm.hours}小时后到期自动释放` : '预约成功，长期预约')
     showReserveDialog.value = false
     reserveForm.teamId = ''
     reserveForm.platformId = ''
     reserveForm.purpose = ''
     reserveForm.owner = ''
+    reserveForm.mode = 'hourly'
+    reserveForm.hours = 24
     await loadAll()
   } catch(e) {
     ElMessage.error('预约失败：' + (e.response?.data?.error || e.message))
@@ -592,9 +789,16 @@ if (typeof window !== 'undefined') {
 .jtag-label { font-size: 11px; color: #999; flex-shrink: 0; }
 .jtag-on { font-size: 12px; font-family: monospace; font-weight: 600; color: #409EFF; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .jtag-empty { font-size: 12px; color: #c0c4cc; }
+.platform-asic { display: flex; align-items: center; gap: 4px; margin-top: 1px; line-height: 1.3; }
+.asic-label { font-size: 11px; color: #999; flex-shrink: 0; }
+.asic-on { font-size: 12px; font-family: monospace; font-weight: 600; color: #409EFF; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.asic-empty { font-size: 12px; color: #c0c4cc; }
 .platform-status { font-size: 11px; color: #999; margin-top: 2px; }
 .platform-teams { margin-top: 4px; display: flex; flex-wrap: wrap; gap: 2px; flex-direction: column; }
 .team-row { display: flex; align-items: center; gap: 4px; font-size: 11px; line-height: 1.4; }
 .team-owner { font-weight: 600; font-size: 12px; }
 .owner-name { color: #999; font-size: 10px; margin-left: 2px; }
+.platform-queue { margin-top: 6px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.queue-status { font-size: 11px; font-weight: 600; }
+.platform-queue .el-button { margin-left: 0; }
 </style>

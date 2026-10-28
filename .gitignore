@@ -12,3 +12,6 @@ dist/
 *.db-shm
 *.db.bak*
 server/data/day_allocations_export.json
+
+# 内网文档快照, 不得进公开仓
+Confluence_Page_Content.md

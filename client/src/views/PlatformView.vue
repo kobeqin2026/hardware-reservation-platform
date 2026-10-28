@@ -374,8 +374,28 @@
         <el-form-item label="负责人">
           <el-input v-model="reserveForm.owner" disabled placeholder="自动填入当前用户" />
         </el-form-item>
-        <el-form-item label="用途">
-          <el-input v-model="reserveForm.purpose" type="textarea" :rows="2" placeholder="测试用途描述" />
+        <el-form-item label="预约方式">
+          <el-radio-group v-model="reserveForm.mode">
+            <el-radio-button value="hourly">按小时预约</el-radio-button>
+            <el-radio-button value="longterm">长期预约</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item v-if="reserveForm.mode === 'hourly'" label="时长(小时)">
+          <div style="width:100%;">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <el-input-number v-model="reserveForm.hours" :min="1" :max="24" size="small" controls-position="right" />
+              <span style="font-size:12px;color:#8b93a7;">小时后自动释放（最长24小时）</span>
+            </div>
+            <div style="margin-top:6px;font-size:12px;color:#4f8cff;font-variant-numeric:tabular-nums;">
+              预计 {{ reserveEndPreview }} 自动释放，到期后需重新预约
+            </div>
+          </div>
+        </el-form-item>
+        <el-form-item v-else label="说明">
+          <span style="font-size:12px;color:#8b93a7;">长期预约不自动释放，到期需手动释放</span>
+        </el-form-item>
+        <el-form-item label="理由" :required="reserveForm.mode === 'longterm'">
+          <el-input v-model="reserveForm.purpose" type="textarea" :rows="2" :placeholder="reserveForm.mode === 'longterm' ? '请填写预约理由（必填）' : '测试用途描述（可选）'" />
         </el-form-item>
       </el-form>
       <template #footer>
@@ -717,7 +737,19 @@ const configForm = ref({ ip: '', location: '', cpu: '', memory: '', disk: '', os
 const reserveVisible = ref(false)
 const reservePlatformRef = ref(null)
 const reserving = ref(false)
-const reserveForm = ref({ teamId: '', owner: '', purpose: '' })
+const reserveForm = ref({ teamId: '', owner: '', purpose: '', mode: 'hourly', hours: 24 })
+
+// 日期格式化：本地 YYYY-MM-DD HH:MM:SS（与后端 datetime('now','localtime') 同格式）
+function fmtLocalDT(d) {
+  const p = n => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+}
+// 按小时预约的到期时间预览
+const reserveEndPreview = computed(() => {
+  if (reserveForm.value.mode !== 'hourly') return ''
+  const h = Number(reserveForm.value.hours) || 0
+  return fmtLocalDT(new Date(Date.now() + h * 3600 * 1000)).slice(0, 16)
+})
 
 const chipDialogVisible = ref(false)
 const chipPlatformLabel = ref('')
@@ -1014,7 +1046,7 @@ async function handleStatusChange(row, newStatus) {
   // 如果改为使用中，弹出对话框填写团队和负责人
   if (newStatus === 'in_use') {
     reservePlatformRef.value = row
-    reserveForm.value = { teamId: '', owner: '', purpose: '' }
+    reserveForm.value = { teamId: '', owner: '', purpose: '', mode: 'hourly', hours: 24 }
     reserveVisible.value = true
     // 重置下拉框回原值（等待弹窗确认后真正修改）
     row._statusLoading = false
@@ -1041,7 +1073,7 @@ function showQuickReserve(row) {
     const u = JSON.parse(localStorage.getItem('hw_reservation_user') || '{}')
     userName = u.display_name || u.name || ''
   } catch(e) {}
-  reserveForm.value = { teamId: '', owner: userName, purpose: '' }
+  reserveForm.value = { teamId: '', owner: userName, purpose: '', mode: 'hourly', hours: 24 }
   // owner: 自动锁定本团队(用户名=团队ID)
   if (isOwner.value) {
     try {
@@ -1062,9 +1094,7 @@ async function handleCopySelect(source) {
   copyDialogVisible.value = false
   ElMessageBox.prompt('请输入新平台名称', '新建平台', {
     confirmButtonText: '创建',
-    cancelButtonText: '取消',
-    inputPattern: /^Socket\d+$/,
-    inputErrorMessage: '格式: Socket + 数字'
+    cancelButtonText: '取消'
   }).then(async ({ value: newId }) => {
     if (platforms.value.find(p => p.id === newId)) {
       ElMessage.error('该平台已存在')
@@ -1106,11 +1136,9 @@ async function handleDeletePlatform(row) {
 async function handleNewPlatform(cmd) {
   if (cmd === 'new') {
     // 新建平台：弹出输入框
-    ElMessageBox.prompt('请输入新平台名称 (例如 Socket16)', '新建平台', {
+    ElMessageBox.prompt('请输入新平台名称', '新建平台', {
       confirmButtonText: '创建',
-      cancelButtonText: '取消',
-      inputPattern: /^Socket\d+$/,
-      inputErrorMessage: '格式: Socket + 数字'
+      cancelButtonText: '取消'
     }).then(async ({ value }) => {
       if (platforms.value.find(p => p.id === value)) {
         ElMessage.error('该平台已存在')
@@ -1143,12 +1171,22 @@ async function doReserve() {
   }
   reserving.value = true
   try {
-    await reservePlatform(reserveForm.value.teamId, reservePlatformRef.value.id, reserveForm.value.purpose, reserveForm.value.owner)
+    let reserveEndAt = null
+    if (reserveForm.value.mode === 'hourly') {
+      const h = Number(reserveForm.value.hours) || 0
+      reserveEndAt = fmtLocalDT(new Date(Date.now() + h * 3600 * 1000))
+    } else {
+      if (!(reserveForm.value.purpose || '').trim()) {
+        ElMessage.warning('长期预约必须填写理由')
+        return
+      }
+    }
+    await reservePlatform(reserveForm.value.teamId, reservePlatformRef.value.id, reserveForm.value.purpose, reserveForm.value.owner, reserveEndAt)
     // 如果状态是使用中，同时更新平台状态
     if (reservePlatformRef.value) {
       await updatePlatformStatus(reservePlatformRef.value.id, 'in_use', `预约 - ${reserveForm.value.owner || ''} ${reserveForm.value.purpose || ''}`)
     }
-    ElMessage.success('预约成功，平台已设为使用中')
+    ElMessage.success(reserveEndAt ? `预约成功，${reserveForm.value.hours}小时后到期自动释放` : '预约成功，长期预约，平台已设为使用中')
     reserveVisible.value = false
     await loadData()
     if (detailVisible.value && detailPlatform.value?.id === reservePlatformRef.value.id) {

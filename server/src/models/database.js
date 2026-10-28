@@ -81,8 +81,23 @@ function initTables() {
       status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','completed','cancelled')),
       started_at TEXT DEFAULT (datetime('now','localtime')),
       ended_at TEXT,
+      reserve_end_at TEXT,               -- 按小时预约的到期自动释放时间 (YYYY-MM-DD HH:MM:SS), NULL=不限期
       created_at TEXT DEFAULT (datetime('now','localtime')),
       updated_at TEXT DEFAULT (datetime('now','localtime'))
+    );
+
+    -- 排队预约 (对"即将释放"的平台，在释放前排队; 一个平台仅一个团队)
+    CREATE TABLE IF NOT EXISTS reservation_queue (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      platform_id TEXT NOT NULL REFERENCES platforms(id),
+      team_id TEXT NOT NULL REFERENCES teams(id),
+      purpose TEXT DEFAULT '',
+      owner TEXT DEFAULT '',
+      mode TEXT DEFAULT 'hourly',           -- hourly=接替后按小时释放 | longterm=长期
+      duration_hours INTEGER,                -- hourly 时长(1-24), 长期为 NULL
+      created_at TEXT DEFAULT (datetime('now','localtime')),
+      updated_at TEXT DEFAULT (datetime('now','localtime')),
+      UNIQUE(platform_id)                    -- ★ 数据库层保证"一个平台仅一个团队排队"
     );
 
     -- 平台状态变更日志
@@ -204,11 +219,26 @@ function initTables() {
         console.log('[migrate] added slt_status to chips');
       }
 
+      // 为 chips 表添加 project 列（项目隔离：未分配芯片按项目归属，避免全局展示/克隆重复）
+      if (!chipCols.find(c => c.name === 'project')) {
+        db.exec("ALTER TABLE chips ADD COLUMN project TEXT NOT NULL DEFAULT '" + (process.env.DEFAULT_PROJECT || 'DEFAULT-PROJECT') + "'");
+        console.log('[migrate] added project column to chips');
+      }
+      // 绑定平台的芯片其 project 跟随绑定平台（保持 chip.project 与 platform.project 一致）
+      db.exec("UPDATE chips SET project=(SELECT project FROM platforms WHERE platforms.id=chips.platform_id) WHERE platform_id IS NOT NULL");
+
       // 为 platforms 表添加 type 列（如果不存在）
       const platCols = db.prepare("PRAGMA table_info('platforms')").all();
       if (!platCols.find(c => c.name === 'type')) {
         db.exec("ALTER TABLE platforms ADD COLUMN type TEXT NOT NULL DEFAULT 'socket'");
         console.log('[migrate] added type column to platforms');
+      }
+
+      // 为 reservations 表添加 reserve_end_at 列（按小时预约的到期自动释放时间）
+      const rsvCols = db.prepare("PRAGMA table_info('reservations')").all();
+      if (!rsvCols.find(c => c.name === 'reserve_end_at')) {
+        db.exec("ALTER TABLE reservations ADD COLUMN reserve_end_at TEXT");
+        console.log('[migrate] added reserve_end_at column to reservations');
       }
     }
 

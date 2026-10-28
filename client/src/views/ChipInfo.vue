@@ -173,9 +173,12 @@ const projectPlatforms = computed(() =>
 
 /** 按项目过滤后的芯片 + 搜索/筛选 */
 const filteredChips = computed(() => {
-  let list = chips.value.filter(c => c.project === currentProject.value ||
-    projectPlatforms.value.some(p => p.id === c.platform_id) ||
-    !c.platform_id)  // also show unassigned chips
+  // 项目隔离：chip 的 project 必须等于当前项目，或绑定在当前项目平台。
+  // 未分配芯片按 chips.project 归属（不再无条件全局展示，否则克隆/取消绑定会重复泄漏）。
+  let list = chips.value.filter(c =>
+    c.project === currentProject.value ||
+    projectPlatforms.value.some(p => p.id === c.platform_id)
+  )
   if (searchQuery.value) {
     const q = searchQuery.value.toLowerCase()
     list = list.filter(c =>
@@ -216,6 +219,7 @@ function handleEdit(row) {
   editId.value = row.id
   chipForm.value = {
     platformId: row.platform_id || '__unassigned__',
+    project: currentProject.value,
     asicId: row.asic_id || '',
     uuid: row.uuid || '',
     mbistResult: row.mbist_result || '',
@@ -229,7 +233,7 @@ function handleEdit(row) {
 function handleAdd() {
   isEdit.value = false
   editId.value = null
-  chipForm.value = { platformId: '__unassigned__', asicId: '', uuid: '', mbistResult: '', ftStatus: '', sltStatus: '', remark: '' }
+  chipForm.value = { platformId: '__unassigned__', project: currentProject.value, asicId: '', uuid: '', mbistResult: '', ftStatus: '', sltStatus: '', remark: '' }
   dialogVisible.value = true
 }
 

@@ -1,6 +1,6 @@
 {
   "name": "hardware-reservation-platform",
-  "version": "1.0.0",
+  "version": "1.3.0",
   "description": "硬件资源管理平台 - Bringup BU 14天团队分配管理",
   "private": true,
   "scripts": {

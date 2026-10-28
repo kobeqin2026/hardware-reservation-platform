@@ -44,8 +44,8 @@ router.get('/', (req, res) => {
     // 查找当前阶段哪些团队分配了此平台
     const allocTeams = getAllocTeams.all(p.id, currentStage);
 
-    // 获取未绑定平台的芯片 + 已绑定到当前平台的芯片（用于 ASIC ID 下拉选择，一颗芯片只能属于一个平台）
-    const chips = db.prepare("SELECT asic_id, platform_id FROM chips WHERE (platform_id IS NULL OR platform_id=?) AND asic_id IS NOT NULL AND asic_id!=''").all(p.id);
+    // 获取未绑定本项目的芯片 + 已绑定到当前平台的芯片（用于 ASIC ID 下拉选择，一颗芯片只能属于一个平台）
+    const chips = db.prepare("SELECT asic_id, platform_id FROM chips WHERE (platform_id=? OR (platform_id IS NULL AND project=?)) AND asic_id IS NOT NULL AND asic_id!=''").all(p.id, p.project);
 
     return {
       ...p,

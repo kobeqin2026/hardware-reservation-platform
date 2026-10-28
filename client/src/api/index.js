@@ -69,14 +69,24 @@ export function allocatePlatformTeams(id, teamIds) {
   return api.put(`/platforms/${id}/allocate-teams`, { teamIds })
 }
 
-export function reservePlatform(teamId, platformId, purpose, owner) {
+export function reservePlatform(teamId, platformId, purpose, owner, reserveEndAt) {
   const user = JSON.parse(localStorage.getItem('hw_reservation_user')||'{}')
-  return api.post('/reservations/reserve', { teamId, platformId, purpose, owner, isAdmin: user.role === 'admin', isOwner: user.role === 'owner' })
+  return api.post('/reservations/reserve', { teamId, platformId, purpose, owner, isAdmin: user.role === 'admin', isOwner: user.role === 'owner', reserveEndAt: reserveEndAt || null })
 }
 
 export function releaseReservation(reservationId) {
   const user = JSON.parse(localStorage.getItem('hw_reservation_user')||'{}')
   return api.post('/reservations/release', { reservationId, isAdmin: user.role === 'admin', teamId: user.name })
+}
+
+export function queueReservation(teamId, platformId, purpose, owner, reserveEndAt) {
+  const user = JSON.parse(localStorage.getItem('hw_reservation_user')||'{}')
+  return api.post('/reservations/queue', { teamId, platformId, purpose, owner, isAdmin: user.role === 'admin', isOwner: user.role === 'owner', reserveEndAt: reserveEndAt || null })
+}
+
+export function unqueueReservation(reservationId) {
+  const user = JSON.parse(localStorage.getItem('hw_reservation_user')||'{}')
+  return api.post('/reservations/unqueue', { reservationId, isAdmin: user.role === 'admin', teamId: user.name })
 }
 
 export function getLogs(params) {
