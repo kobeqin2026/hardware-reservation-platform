@@ -14,6 +14,7 @@ const dashboardRouter = require('./routes/dashboard');
 const chipsRouter = require('./routes/chips');
 const usersRouter = require('./routes/users');
 const projectsRouter = require('./routes/projects');
+const usageRouter = require('./routes/usage');
 
 const app = express();
 const PORT = process.env.PORT || 3002;
@@ -45,6 +46,17 @@ app.use('/api/dashboard', dashboardRouter);
 app.use('/api/chips', chipsRouter);
 app.use('/api/users', usersRouter);
 app.use('/api/projects', projectsRouter);
+app.use('/api/usage', usageRouter);
+
+// 运行时配置（部署方 env 注入的少量白名单/开关；不含任何凭据）
+app.get('/api/config', (req, res) => {
+  res.set(NO_CACHE_HEADERS);
+  res.json({
+    nonAdminVisibleProjects: String(process.env.NON_ADMIN_VISIBLE_PROJECTS || '').split(',').map(s => s.trim()).filter(Boolean),
+    usageWatchPlatforms: String(process.env.USAGE_WATCH_PLATFORMS || '').split(',').map(s => s.trim()).filter(Boolean),
+    usageIdleMinutes: Number(process.env.USAGE_IDLE_MINUTES || 30)
+  });
+});
 
 // 健康检查
 app.get('/api/health', (req, res) => {
@@ -72,6 +84,15 @@ setInterval(() => {
   try { sweepExpiredReservations(); }
   catch (e) { console.error('[auto-release] sweep error:', e.message); }
 }, 30 * 1000);
+
+// —— 平台真实使用状态：SSH 探针 + 空闲超 30 分钟自动释放（只扫 USAGE_WATCH_PLATFORMS 里的平台）——
+const USAGE_SCAN_MS = Number(process.env.USAGE_SCAN_MS || 120 * 1000);
+setTimeout(() => { usageRouter.scanAndReclaim().catch(e => console.error('[usage-reclaim] error:', e.message)); }, 15000);
+setInterval(() => {
+  usageRouter.scanAndReclaim()
+    .then(r => { if (r && r.reclaimed && r.reclaimed.length) console.log('[usage-reclaim]', JSON.stringify(r.reclaimed)); })
+    .catch(e => console.error('[usage-reclaim] error:', e.message));
+}, USAGE_SCAN_MS);
 
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`[Server] Hardware Reservation Platform running on http://0.0.0.0:${PORT}`);

@@ -57,6 +57,14 @@
             @click="handlePlatformClick(p)"
           >
             <div class="platform-label">{{ p.label }}</div>
+            <div class="platform-tags" v-if="platformTagsOf(p).length">
+              <span class="tag-chip" v-for="t in platformTagsOf(p)" :key="t">{{ t }}</span>
+              <span class="tag-edit" @click.stop="editTags(p)" title="编辑 tag（有 tag 的平台不参与空闲自动释放）">✎</span>
+            </div>
+            <div class="platform-tags" v-else>
+              <span class="tag-edit" @click.stop="editTags(p)" title="给平台打专用 tag（有 tag 则不参与空闲自动释放）">🏷 打tag</span>
+            </div>
+            <div class="platform-exempt-note" v-if="platformTagsOf(p).length">专用平台（tag）· 不参与空闲自动释放</div>
             <div class="platform-ip">
               <span v-if="p.config?.ip" class="ip-ssh-link" :title="'点击复制: ssh ' + (p.config.os_user || 'root') + '@' + p.config.ip" @click.stop="copyUserIp(p.config)">{{ p.config.ip }}</span>
               <span v-else>--</span>
@@ -67,14 +75,55 @@
               <span v-else class="bmc-empty">--</span>
             </div>
             <div class="platform-jtag">
-              <span class="jtag-label">JTAG:</span>
-              <span v-if="p.config?.jtag_box" class="jtag-on" :title="p.config.jtag_ip ? ('JTAG IP: ' + p.config.jtag_ip) : ''">{{ p.config.jtag_box }}<template v-if="p.config.jtag_ip"> · {{ p.config.jtag_ip }}</template></span>
-              <span v-else class="jtag-empty">未连接</span>
+              <span v-if="p.config?.jtag_box" class="jtag-on" :title="jtagTitle(p)">{{ jtagText(p) }}</span>
+              <template v-else>
+                <span class="jtag-label">JTAG:</span>
+                <span class="jtag-empty">未连接</span>
+              </template>
             </div>
             <div class="platform-asic">
               <span class="asic-label">ASIC:</span>
               <span v-if="boundAsicId(p)" class="asic-on" :title="boundAsicId(p)">{{ boundAsicId(p) }}</span>
               <span v-else class="asic-empty">未绑定</span>
+            </div>
+            <div class="platform-cred" :title="'点击复制: ' + (p.config?.os_user || '-') + ' / ' + (p.config?.os_pass || '-')">
+              <span class="cred-label">OS账号:</span>
+              <span class="cred-on" @click.stop="copyText((p.config?.os_user || '-') + ' / ' + (p.config?.os_pass || '-'))">{{ p.config?.os_user || '-' }} / {{ p.config?.os_pass || '-' }}</span>
+            </div>
+            <div class="platform-cred" :title="'点击复制: ' + (p.config?.bmc_user || '-') + ' / ' + (p.config?.bmc_pass || '-')">
+              <span class="cred-label">BMC账号:</span>
+              <span class="cred-on" @click.stop="copyText((p.config?.bmc_user || '-') + ' / ' + (p.config?.bmc_pass || '-'))">{{ p.config?.bmc_user || '-' }} / {{ p.config?.bmc_pass || '-' }}</span>
+            </div>
+            <div class="platform-usage" v-if="p.status === 'in_use' && usageOf(p)" :title="usageTitle(usageOf(p))">
+              <div class="usage-row">
+                <span class="usage-dot" :style="{ background: usageColor(usageOf(p)) }"></span>
+                <span class="usage-state" :style="{ color: usageColor(usageOf(p)) }">{{ usageStateText(usageOf(p)) }}</span>
+                <span class="usage-who">{{ usageSessionCount(usageOf(p)) }}</span>
+              </div>
+              <div class="usage-person" v-if="usagePersonText(usageOf(p))">使用人: {{ usagePersonText(usageOf(p)) }}</div>
+              <div class="usage-procs" v-if="usageProcs(usageOf(p))">进程: {{ usageProcs(usageOf(p)) }}</div>
+              <div class="usage-idle" v-if="usageIdleText(usageOf(p))">{{ usageIdleText(usageOf(p)) }}</div>
+              <div class="usage-jtagline" v-if="usageOf(p).jtag_until">JTAG 占用至 {{ String(usageOf(p).jtag_until).slice(11, 16) }}<template v-if="usageOf(p).jtag_box || usageOf(p).jtag_ip"> · 盒 {{ usageOf(p).jtag_box || usageOf(p).jtag_ip }}</template></div>
+              <div class="usage-retry" v-if="usageRetryText(usageOf(p))">下次重试: {{ usageRetryText(usageOf(p)) }}</div>
+              <div class="usage-jtagrow" v-if="!usageOf(p).exempt">
+                <select class="usage-jtag-sel" :value="jtagBoxKeyOf(p)" @change="setJtagBox(p, $event)" @click.stop title="JTAG 编号（盒）">
+                  <option v-for="b in jtagBoxes" :key="b.key" :value="b.key">{{ b.label }}</option>
+                </select>
+                <select class="usage-jtag-sel" :value="jtagMinOf(p)" @change="setJtagMin(p, $event)" @click.stop title="JTAG 占用时长">
+                  <option :value="60">1h</option>
+                  <option :value="120">2h</option>
+                  <option :value="180">3h</option>
+                  <option :value="240">4h</option>
+                  <option :value="360">6h</option>
+                  <option :value="480">8h</option>
+                  <option :value="720">12h</option>
+                </select>
+                <button class="usage-jtag-btn" :class="{ on: !!usageOf(p).jtag_until }" @click.stop="toggleJtag(p)"
+                        :title="usageOf(p).jtag_until ? ('再延 ' + jtagMinOf(p)/60 + ' 小时') : ('标记 JTAG 占用 ' + jtagMinOf(p)/60 + ' 小时')">
+                  {{ usageOf(p).jtag_until ? '🛠 延长' : '🛠 JTAG 占用' }}
+                </button>
+                <button class="usage-jtag-btn on" v-if="usageOf(p).jtag_until" @click.stop="stopJtag(p)" title="结束 JTAG 占用">结束</button>
+              </div>
             </div>
             <div class="platform-status">{{ statusLabel(p.status) }}</div>
             <div class="platform-teams" v-if="p.activeTeams && p.activeTeams.length">
@@ -123,7 +172,13 @@
     <!-- 预约平台历史记录 -->
     <el-card shadow="never" style="margin-top:16px;">
       <template #header>
-        <span style="font-weight:600;">预约平台历史记录</span>
+        <div style="display:flex;align-items:center;justify-content:space-between;">
+          <span style="font-weight:600;">预约平台历史记录</span>
+          <el-radio-group v-model="historySort" size="small" @change="historyPage = 1">
+            <el-radio-button value="ended">按释放时间</el-radio-button>
+            <el-radio-button value="started">按预约时间</el-radio-button>
+          </el-radio-group>
+        </div>
       </template>
       <template v-if="reservationHistory.length">
       <el-table :data="pagedHistory" stripe size="small">
@@ -148,6 +203,12 @@
         <el-table-column label="状态" width="90">
           <template #default="{row}">
             <el-tag :type="row.status==='active' ? 'warning' : 'success'" size="small">{{ row.status==='active' ? '使用中' : '已释放' }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="释放原因" min-width="180" show-overflow-tooltip>
+          <template #default="{row}">
+            <span v-if="row.release_reason" style="color:#E6A23C;">{{ row.release_reason }}</span>
+            <span v-else style="color:#999;">—</span>
           </template>
         </el-table-column>
       </el-table>
@@ -289,7 +350,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   getOverview, getStats, getStages, switchStage,
   getPlatforms, reservePlatform, releaseReservation, getLogs, getReservationHistory,
-  queueReservation, unqueueReservation
+  queueReservation, unqueueReservation, getUsageWatch, setUsageJtag, getJtagBoxes, setPlatformTags
 } from '@/api'
 
 const currentProject = inject('currentProject', ref(''))
@@ -339,9 +400,26 @@ const reservationHistory = ref([])
 // 历史记录分页: 每页固定 10 条, 其余翻页显示
 const HISTORY_PAGE_SIZE = 10
 const historyPage = ref(1)
+// 排序切换: ended = 按释放时间倒序(未释放的排最后) | started = 按新建预约时间倒序
+const historySort = ref('ended')
+const sortedHistory = computed(() => {
+  const list = (reservationHistory.value || []).slice()
+  if (historySort.value === 'started') {
+    list.sort((a, b) => String(b.started_at || '').localeCompare(String(a.started_at || '')) || (b.id - a.id))
+  } else {
+    list.sort((a, b) => {
+      const ae = a.ended_at || '', be = b.ended_at || ''
+      if (ae && !be) return -1
+      if (!ae && be) return 1
+      if (ae && be) return be.localeCompare(ae) || (b.id - a.id)
+      return String(b.started_at || '').localeCompare(String(a.started_at || '')) || (b.id - a.id)
+    })
+  }
+  return list
+})
 const pagedHistory = computed(() => {
   const start = (historyPage.value - 1) * HISTORY_PAGE_SIZE
-  return reservationHistory.value.slice(start, start + HISTORY_PAGE_SIZE)
+  return sortedHistory.value.slice(start, start + HISTORY_PAGE_SIZE)
 })
 const stages = ref([])
 const currentStage = ref('BU')
@@ -454,6 +532,26 @@ function boundAsicId(p) {
   return boundChip ? boundChip.asic_id : ''
 }
 
+// 总览看板 JTAG 行：显示 "JTAG x：IP地址"，x = 编辑时填的 JTAG ID。
+// 历史数据写法不统一（'JTAG28' / '29' / 'Jtag 10' / 'JTAG 31'），统一取数字部分归一成 "JTAG <数字>"；
+// 无数字时原样显示。
+function jtagId(p) {
+  const raw = (p?.config?.jtag_box || '').trim()
+  if (!raw) return ''
+  const m = raw.match(/\d+/)
+  return m ? ('JTAG ' + String(parseInt(m[0], 10))) : raw
+}
+function jtagText(p) {
+  const id = jtagId(p)
+  if (!id) return ''
+  const ip = (p?.config?.jtag_ip || '').trim()
+  return ip ? (id + '：' + ip) : id
+}
+function jtagTitle(p) {
+  const ip = (p?.config?.jtag_ip || '').trim()
+  return 'JTAG ID: ' + jtagId(p) + (ip ? ' / JTAG IP: ' + ip : '')
+}
+
 const reserveForm = reactive({
   teamId: '',
   platformId: '',
@@ -539,6 +637,220 @@ function getTeamFromDayAlloc(platformId) {
 }
 const dayAllocCache = ref([])
 
+// ---- 平台真实使用状态（SSH 探针，当前只盯 BU10；后端 USAGE_WATCH_PLATFORMS 控制）----
+const usageMap = ref({})
+// 空闲计时本地秒表：每 15s tick 一次，倒计时无需等整页刷新也会往前走
+const usageTick = ref(Date.now())
+let usageTickTimer = null
+let usagePollTimer = null
+function parseLocalDT(s) {
+  if (!s) return null
+  const t = Date.parse(String(s).replace(' ', 'T'))
+  return isNaN(t) ? null : t
+}
+function usageIdleInfo(u) {
+  if (!u || !u.ok || u.state === 'unknown') return null
+  const since = parseLocalDT(u.idle_since)
+  if (!since) return null
+  const thrMin = u.idle_threshold_min || 30
+  const thrMs = thrMin * 60000
+  const mins = Math.floor(Math.max(0, usageTick.value - since) / 60000)
+  const remain = Math.max(0, Math.ceil((since + thrMs - usageTick.value) / 60000))
+  const d = new Date(since + thrMs)
+  const p = n => String(n).padStart(2, '0')
+  const at = p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds())
+  return { mins, thrMin, remain, at }
+}
+function usageIdleText(u) {
+  if (!u || u.exempt) return ''
+  const i = usageIdleInfo(u)
+  if (!i) return ''
+  return '空闲 ' + i.mins + '/' + i.thrMin + ' 分钟 · 剩 ' + i.remain + ' 分钟（' + i.at + ' 释放）'
+}
+function usageOf(p) { return usageMap.value && usageMap.value[p.id] ? usageMap.value[p.id] : null }
+function usageColor(u) {
+  if (!u) return '#909399'
+  if (!u.ok || u.state === 'unknown') return '#F56C6C'
+  if (u.state === 'jtag') return '#9B59B6'
+  if (u.state === 'busy') return '#E6A23C'
+  if (u.state === 'login_idle') return '#909399'
+  return '#67C23A'
+}
+function usageStateText(u) {
+  if (!u) return ''
+  if (!u.ok || u.state === 'unknown') return '采集失败'
+  if (u.state === 'jtag') return 'JTAG 占用'
+  if (u.state === 'busy') return '使用中'
+  if (u.state === 'login_idle') return '登录空闲'
+  return '空闲'
+}
+function usageErrShort(u) {
+  const e = (u && u.error) || ''
+  if (/超时|timed out|Timeout/.test(e)) return 'SSH 超时'
+  if (/凭据失效|Authentication/.test(e)) return '凭据失效'
+  if (/未配置/.test(e)) return '未配置 IP/密码'
+  if (/refused|NoValidConnection/.test(e)) return '22 端口不通'
+  return '采集异常'
+}
+function usageRetryText(u) {
+  if (!u || u.state !== 'unknown') return ''
+  if (u.next_retry_at) return u.next_retry_at.slice(11, 16)
+  return ''
+}
+function usageSessionCount(u) {
+  if (!u) return ''
+  if (!u.ok || u.state === 'unknown') return usageErrShort(u)
+  const n = (u.sessions || []).length
+  if (n) return n + ' 会话'
+  const c = (u.ssh_conns || []).length
+  if (c) return c + ' 个 SSH 连接'
+  return '无会话'
+}
+// 实际使用人：登录来源 IP → PTR PC 名 → 工号 → 姓名（后端 enrichPersons 解析）
+function usagePersonText(u) {
+  if (!u || !u.ok || u.state === 'unknown') return ''
+  // 使用人 = 真正在跑业务进程的人（只登录/看一眼机器的人不算，避免把碰巧连上去的管理员显示成使用人）
+  const ps = (u.persons || []).filter(p => (p.procs || 0) > 0)
+  if (!ps.length) return ''
+  const fmt = x => (x.name && x.emp_id) ? (x.name + '(' + x.emp_id + ')') : (x.emp_id || x.pc || x.from || '未知')
+  return ps.length === 1 ? fmt(ps[0]) : (fmt(ps[0]) + ' 等 ' + ps.length + ' 人')
+}
+function procLabel(args) {
+  const parts = String(args || '').trim().split(/\s+/)
+  if (!parts.length) return ''
+  const first = parts[0].split('/').pop()
+  // bash/sh/python3.x 跑脚本时显示脚本名更有信息量（跳过 -u / -m 之类选项）
+  if (/^(bash|sh|python3?(\.\d+)?|env)$/.test(first)) {
+    for (let i = 1; i < parts.length; i++) {
+      const t = parts[i]
+      if (!t || t.startsWith('-')) continue
+      return t.split('/').pop() || first
+    }
+    return first
+  }
+  return first
+}
+function usageProcs(u) {
+  if (!u || !u.ok || u.state === 'unknown') return ''
+  if (!u.procs || !u.procs.length) return '无'
+  const labels = u.procs.map(p => {
+    const nm = procLabel(p.args)
+    const who = p.person ? p.person.replace(/\s*\(.*\)$/, '') : (p.emp_id || '')
+    return nm ? (who ? nm + '[' + who + ']' : nm) : ''
+  }).filter(Boolean)
+  const uniq = Array.from(new Set(labels))
+  const shown = uniq.slice(0, 3).join(', ')
+  return uniq.length > 3 ? shown + ` 等 ${uniq.length} 个` : shown
+}
+function usageTitle(u) {
+  if (!u) return ''
+  const lines = []
+  lines.push('采集时间: ' + (u.sampled_at || '-') + '（耗时 ' + (u.elapsed_sec || '?') + 's，认证: ' + (u.auth === 'key' ? 'SSH 密钥' : (u.auth === 'password' ? 'SSH 密码' : '—')) + '）')
+  if (!u.ok || u.state === 'unknown') {
+    lines.push('采集失败: ' + (u.error || '未知错误'))
+    if (u.idle_paused) lines.push('空闲计时: 已暂停（之前累计的空闲时长保留，恢复采集后继续）')
+    if (u.next_retry_at) lines.push('下次重试: ' + u.next_retry_at + '（失败后 ' + (u.fail_retry_min || 15) + ' 分钟再采，期间不重复 SSH）')
+    return lines.join('\n')
+  }
+  lines.push('状态: ' + usageStateText(u) + (u.loadavg ? ' · load ' + u.loadavg.split(' ')[0] : ''))
+  if (u.jtag_until) lines.push('JTAG 占用至: ' + u.jtag_until + '（人工声明；JTAG 跑 pattern 时 Ubuntu 无业务进程，此期间不计空闲、不自动释放）')
+  {
+    const ii = usageIdleInfo(u)
+    if (u.state !== 'busy' && ii) {
+      lines.push('空闲计时: ' + ii.mins + ' 分钟（' + ii.thrMin + ' 分钟无人使用自动释放，剩 ' + ii.remain + ' 分钟，预计 ' + ii.at + ' 释放）')
+    }
+  }
+  lines.push('')
+  lines.push('登录会话 (' + (u.sessions || []).length + '):')
+  ;(u.sessions || []).forEach(s => lines.push(`  ${s.user} ${s.tty}  idle ${s.idle_min || '0'}  from ${s.from || '-'}${s.pc ? ' [' + s.pc.split('.')[0] + ']' : ''}${s.person ? ' · ' + s.person : ''}  (登录 ${s.login || '-'})`))
+  if ((u.ssh_conns || []).length) {
+    lines.push('')
+    lines.push('非交互 SSH 连接 (' + u.ssh_conns.length + '，无终端):')
+    u.ssh_conns.forEach(c => lines.push(`  from ${c.from}${c.pc ? ' [' + c.pc.split('.')[0] + ']' : ''}${c.person ? ' · ' + c.person : ''}`))
+  }
+  lines.push('')
+  lines.push('业务进程 (' + (u.procs || []).length + '):')
+  const viaLabel = (p) => {
+    if (!p.person) return ''
+    if (p.via === 'tty') return ' [tty会话]'
+    if (p.via === 'ssh') return ' [SSH连接]'
+    if (p.via === 'login-time') return ' [推测:启动前最后登录会话]'
+    if (p.via === 'single-session') return ' [推测:唯一登录人]'
+    if (p.via === 'last-login') return ' [推测:最近登录记录]'
+    if (p.via === 'memory') return ' [推测:历史登录记录]'
+    return p.inferred ? ' (推测)' : ''
+  }
+  ;(u.procs || []).forEach(p => lines.push(`  ${p.user} pid ${p.pid} cpu ${p.pcpu}%  ${p.tty || '?'}${p.person ? ' · ' + p.person + viaLabel(p) : ''}  ${p.args}`))
+  return lines.join('\n')
+}
+const jtagMinMap = ref({})
+const jtagBoxMap = ref({})
+const jtagBoxes = ref([])
+async function loadJtagBoxes() {
+  try {
+    const res = await getJtagBoxes()
+    const list = ((res.data && res.data.boxes) || []).map(b => {
+      const key = (b.box || '') + '|' + (b.ip || '')
+      const label = (b.box || b.ip || '?') + (b.ip ? ' (' + b.ip + ')' : '')
+      return { key, label, box: b.box || '', ip: b.ip || '' }
+    })
+    jtagBoxes.value = list
+  } catch (e) { jtagBoxes.value = [] }
+}
+function jtagBoxOwnKey(p) {
+  const c = (p && p.config) || {}
+  return (c.jtag_box || '') + '|' + (c.jtag_ip || '')
+}
+function jtagBoxKeyOf(p) {
+  const m = jtagBoxMap.value || {}
+  if (m[p.id] !== undefined && m[p.id] !== '') return m[p.id]
+  // 默认用平台自己登记的 JTAG 盒；没有就在清单里找第一个
+  const own = jtagBoxOwnKey(p)
+  if (jtagBoxes.value.some(b => b.key === own)) return own
+  return jtagBoxes.value.length ? jtagBoxes.value[0].key : own
+}
+function setJtagBox(p, ev) {
+  const key = String((ev && ev.target && ev.target.value) || '')
+  jtagBoxMap.value = Object.assign({}, jtagBoxMap.value, { [p.id]: key })
+}
+function jtagMinOf(p) { return (jtagMinMap.value && jtagMinMap.value[p.id]) || 240 }
+function setJtagMin(p, ev) {
+  const v = Number(ev && ev.target ? ev.target.value : 240) || 240
+  jtagMinMap.value = Object.assign({}, jtagMinMap.value, { [p.id]: v })
+}
+function platformTagsOf(p) {
+  const t = (p && p.config && p.config.tags) || []
+  return Array.isArray(t) ? t : []
+}
+async function editTags(p) {
+  const cur = platformTagsOf(p).join(', ')
+  const input = window.prompt('输入 tag（多个用逗号分隔，留空清除）。\n有 tag 的平台视为专用，不参与空闲计时/自动释放：\n如 JT tuning / M tuning / Profiling / Serdes调优', cur)
+  if (input === null) return
+  const tags = input.split(/[,，]/).map(s => s.trim()).filter(Boolean)
+  try { await setPlatformTags(p.id, tags) } catch (e) {}
+  await loadAll()
+}
+async function toggleJtag(p) {
+  // 未占用 → 按所选时长标记；已占用 → 按所选时长再延长
+  const key = jtagBoxKeyOf(p)
+  const hit = jtagBoxes.value.find(b => b.key === key) || { box: '', ip: '' }
+  try { await setUsageJtag(p.id, { minutes: jtagMinOf(p), box: hit.box || '', box_ip: hit.ip || '' }) } catch (e) {}
+  await loadUsage()
+}
+async function stopJtag(p) {
+  try { await setUsageJtag(p.id, { stop: true }) } catch (e) {}
+  await loadUsage()
+}
+async function loadUsage() {
+  if (!jtagBoxes.value.length) loadJtagBoxes()
+  try {
+    const res = await getUsageWatch(currentProject.value)
+    usageMap.value = (res.data && res.data.items) || {}
+  } catch (e) {
+    usageMap.value = {}
+  }
+}
+
 async function loadAll() {
   try {
     // 先加载 day_allocations 缓存
@@ -581,6 +893,9 @@ async function loadAll() {
     stats.value = statsRes.data
     stages.value = stageRes.data.stages
     currentStage.value = stageRes.data.currentStage
+
+    // 使用状态（SSH 探针，独立异步，失败不影响看板其它数据）
+    loadUsage()
 
     // 也获取当前阶段的分配信息
     if (!platforms.value || platforms.value.length === 0) {
@@ -720,6 +1035,15 @@ async function handleRelease(row) {
 }
 
 onMounted(loadAll)
+// 使用状态本地秒表 + 轻量轮询（每 2 分钟只刷 usage，不动整页）
+onMounted(() => {
+  usageTickTimer = setInterval(() => { usageTick.value = Date.now() }, 15000)
+  usagePollTimer = setInterval(() => { loadUsage() }, 120000)
+})
+onBeforeUnmount(() => {
+  if (usageTickTimer) { clearInterval(usageTickTimer); usageTickTimer = null }
+  if (usagePollTimer) { clearInterval(usagePollTimer); usagePollTimer = null }
+})
 
 // ---- 自动刷新（间隔5分钟）+ 刷新倒计时 ----
 const AUTO_REFRESH_INTERVAL = 300 // 秒
@@ -777,6 +1101,11 @@ if (typeof window !== 'undefined') {
 /* ft_reserved no longer used */
 
 .platform-label { font-size: 20px; font-weight: 700; }
+.platform-tags { display: flex; flex-wrap: wrap; gap: 3px; align-items: center; margin-top: 2px; }
+.tag-chip { font-size: 10px; padding: 1px 5px; border-radius: 8px; background: rgba(230,162,60,.18); color: #E6A23C; border: 1px solid rgba(230,162,60,.55); white-space: nowrap; }
+.tag-edit { font-size: 10px; color: #909399; cursor: pointer; }
+.tag-edit:hover { color: #409EFF; }
+.platform-exempt-note { margin-top: 2px; font-size: 10px; line-height: 1.3; color: #E6A23C; font-weight: 600; }
 .platform-ip { font-size: 14px; color: #409EFF; font-weight: 700; margin-top: 1px; line-height: 1.3; }
 .ip-ssh-link { font-family: monospace; color: #409EFF; text-decoration: underline; cursor: pointer; }
 .ip-ssh-link:hover { color: #79bbff; }
@@ -793,7 +1122,27 @@ if (typeof window !== 'undefined') {
 .asic-label { font-size: 11px; color: #999; flex-shrink: 0; }
 .asic-on { font-size: 12px; font-family: monospace; font-weight: 600; color: #409EFF; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .asic-empty { font-size: 12px; color: #c0c4cc; }
+.platform-cred { display: flex; align-items: center; gap: 4px; margin-top: 1px; line-height: 1.3; }
+.cred-label { font-size: 11px; color: #999; flex-shrink: 0; }
+.cred-on { font-size: 12px; font-family: monospace; font-weight: 600; color: #E6A23C; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cred-on:hover { color: #f3c37a; text-decoration: underline; }
 .platform-status { font-size: 11px; color: #999; margin-top: 2px; }
+.platform-usage { margin-top: 4px; padding-top: 4px; border-top: 1px dashed rgba(255,255,255,.12); font-size: 11px; line-height: 1.4; }
+.usage-row { display: flex; align-items: center; gap: 4px; }
+.usage-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+.usage-state { font-weight: 700; flex-shrink: 0; }
+.usage-jtagline { color: #9B59B6; font-weight: 600; }
+.usage-jtagrow { margin-top: 3px; display: flex; gap: 3px; align-items: center; }
+.usage-jtag-sel { font-size: 10px; padding: 1px 2px; border-radius: 3px; background: rgba(155,89,182,.15); color: #C58BE0;
+  border: 1px solid rgba(155,89,182,.5); cursor: pointer; flex: 0 0 auto; }
+.usage-jtag-btn { font-size: 10px; line-height: 1.3; padding: 2px 4px; border-radius: 3px; cursor: pointer; flex: 1 1 auto; white-space: nowrap;
+  background: rgba(155,89,182,.15); color: #C58BE0; border: 1px solid rgba(155,89,182,.5); }
+.usage-jtag-btn.on { background: rgba(155,89,182,.45); color: #fff; }
+.usage-who { color: #b8c0d4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.usage-person { color: #b8c0d4; margin-top: 1px; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.usage-procs { color: #8b93a7; font-family: monospace; margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.usage-retry { color: #909399; font-size: 10px; margin-top: 1px; }
+.usage-idle { color: #8b93a7; font-size: 10px; margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .platform-teams { margin-top: 4px; display: flex; flex-wrap: wrap; gap: 2px; flex-direction: column; }
 .team-row { display: flex; align-items: center; gap: 4px; font-size: 11px; line-height: 1.4; }
 .team-owner { font-weight: 600; font-size: 12px; }

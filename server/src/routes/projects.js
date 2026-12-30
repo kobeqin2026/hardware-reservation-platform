@@ -2,11 +2,20 @@ const express = require('express');
 const router = express.Router();
 const { getDB } = require('../models/database');
 
+// 非 admin 角色只可见的白名单项目（其余项目对 owner 隐藏；admin 全量可见）
+// 非 admin 角色只可见的项目白名单（由部署方 env NON_ADMIN_VISIBLE_PROJECTS 提供，逗号分隔；仓库里留空）
+const NON_ADMIN_VISIBLE_PROJECTS = String(process.env.NON_ADMIN_VISIBLE_PROJECTS || '').split(',').map(s => s.trim()).filter(Boolean);
+
 // 获取所有项目
 router.get('/', (req, res) => {
   const db = getDB();
-  const rows = db.prepare('SELECT name FROM projects ORDER BY name').all();
-  res.json({ projects: rows.map(r => r.name) });
+  let names = db.prepare('SELECT name FROM projects ORDER BY name').all().map(r => r.name);
+  const role = req.query.role;
+  // 携带非 admin 角色时只返回白名单项目；未传 role 的调用方（门户聚合等）保持全量
+  if (role && role !== 'admin') {
+    names = names.filter(n => NON_ADMIN_VISIBLE_PROJECTS.includes(n));
+  }
+  res.json({ projects: names });
 });
 
 // 创建新项目
@@ -37,7 +46,7 @@ router.post('/copy', (req, res) => {
   if (existingTarget.c > 0) return res.status(409).json({ error: `目标项目 ${toProject} 已存在平台数据，请先清空` });
 
   // 复制每个平台
-  const insert = db.prepare('INSERT INTO platforms (id, label, project, status, location, config_json) VALUES (?, ?, ?, ?, ?, ?)');
+  const insert = db.prepare('INSERT INTO platforms (id, label, type, project, status, location, config_json) VALUES (?, ?, ?, ?, ?, ?, ?)');
   const idMap = {}; // oldId -> newId
   let count = 0;
   for (const p of sourcePlats) {
@@ -46,7 +55,7 @@ router.post('/copy', (req, res) => {
     // 使用 label 作为新ID（例如 BU1），保证唯一性
     const newId = `${toProject}-${p.label}`;
     idMap[p.id] = newId;
-    insert.run(newId, p.label, toProject, 'idle', p.location || '', p.config_json || '{}');
+    insert.run(newId, p.label, p.type || 'socket', toProject, 'idle', p.location || '', p.config_json || '{}');
     count++;
   }
 

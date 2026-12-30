@@ -33,8 +33,8 @@ export function getStageOverview() {
   return api.get('/teams/stage-overview')
 }
 
-export function getProjects() {
-  return api.get('/projects')
+export function getProjects(role) {
+  return api.get('/projects', { params: role ? { role } : {} })
 }
 
 export function createProject(project) {
@@ -69,6 +69,20 @@ export function allocatePlatformTeams(id, teamIds) {
   return api.put(`/platforms/${id}/allocate-teams`, { teamIds })
 }
 
+// 获取平台 ASIC ID：后台 SSH 平台 OS IP → 同步并编译 br_debug → gpu_debugger 取值 → 写回平台（耗时可达数分钟，单独放宽超时）
+// 一键获取当前项目所有平台 ASIC ID（仅 admin；后台并发 SSH，耗时可能较长，超时放宽到 1 小时）
+export function fetchAllPlatformAsic(project) {
+  const user = JSON.parse(localStorage.getItem('hw_reservation_user') || '{}')
+  return api.post('/platforms/fetch-asic-all', { isAdmin: user.role === 'admin', project }, { timeout: 3600000 })
+}
+
+export function fetchPlatformAsic(id) {
+  const user = JSON.parse(localStorage.getItem('hw_reservation_user') || '{}')
+  return api.post(`/platforms/${id}/fetch-asic`,
+    { isAdmin: user.role === 'admin', isOwner: user.role === 'owner' },
+    { timeout: 1200000 })
+}
+
 export function reservePlatform(teamId, platformId, purpose, owner, reserveEndAt) {
   const user = JSON.parse(localStorage.getItem('hw_reservation_user')||'{}')
   return api.post('/reservations/reserve', { teamId, platformId, purpose, owner, isAdmin: user.role === 'admin', isOwner: user.role === 'owner', reserveEndAt: reserveEndAt || null })
@@ -91,6 +105,23 @@ export function unqueueReservation(reservationId) {
 
 export function getLogs(params) {
   return api.get('/reservations/logs', { params })
+}
+
+// ---- 平台真实使用状态（SSH 探针，当前只盯 BU10）----
+export function getUsageWatch(project) {
+  return api.get('/usage/watch', { params: project ? { project } : {}, timeout: 30000 })
+}
+
+export function setPlatformTags(platformId, tags) {
+  return api.patch('/platforms/' + encodeURIComponent(platformId) + '/tags', { tags })
+}
+
+export function getJtagBoxes() {
+  return api.get('/usage/jtag-boxes')
+}
+
+export function setUsageJtag(platformId, payload) {
+  return api.post('/usage/jtag/' + encodeURIComponent(platformId), payload || {})
 }
 
 export function getReservationHistory(project) {

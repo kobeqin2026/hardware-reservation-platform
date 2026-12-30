@@ -23,9 +23,14 @@ function nowLocal(db) {
 
 // 释放/完成单条预约：置为 completed + ended_at；若有排队团队自动接替(激活)，否则若无其他活跃预约则平台回 idle，并记日志。
 // 手动释放与定时自动释放共用此逻辑，保证行为一致。
-function completeReservation(db, reservation, logDetail) {
-  db.prepare("UPDATE reservations SET status='completed', ended_at=datetime('now','localtime'), updated_at=datetime('now','localtime') WHERE id=?")
-    .run(reservation.id);
+function completeReservation(db, reservation, logDetail, releaseReason) {
+  if (releaseReason) {
+    db.prepare("UPDATE reservations SET status='completed', ended_at=datetime('now','localtime'), updated_at=datetime('now','localtime'), release_reason=? WHERE id=?")
+      .run(releaseReason, reservation.id);
+  } else {
+    db.prepare("UPDATE reservations SET status='completed', ended_at=datetime('now','localtime'), updated_at=datetime('now','localtime') WHERE id=?")
+      .run(reservation.id);
+  }
 
   // 排队接替：该平台若有排队(队列表有行)，自动为该团队建一条 active 预约并接替使用，平台保持/转为 in_use。
   const queued = db.prepare("SELECT * FROM reservation_queue WHERE platform_id=? LIMIT 1").get(reservation.platform_id);
@@ -282,12 +287,12 @@ router.get('/history', (req, res) => {
   const rows = db.prepare(`
     SELECT r.id, r.platform_id, p.label as platform_label, r.team_id,
            t.display_name as team_name, r.owner, r.purpose, r.status,
-           r.started_at, r.ended_at, r.reserve_end_at
+           r.started_at, r.ended_at, r.reserve_end_at, r.release_reason
     FROM reservations r
     JOIN platforms p ON p.id = r.platform_id
     JOIN teams t ON t.id = r.team_id
     WHERE p.project = ?
-    ORDER BY r.started_at DESC, r.id DESC
+    ORDER BY (CASE WHEN r.ended_at IS NULL OR r.ended_at = '' THEN 1 ELSE 0 END), r.ended_at DESC, r.started_at DESC, r.id DESC
   `).all(project);
   res.json({ success: true, items: rows });
 });
@@ -313,3 +318,4 @@ router.get('/active-summary', (req, res) => {
 
 module.exports = router;
 module.exports.sweepExpiredReservations = sweepExpiredReservations;
+module.exports.completeReservation = completeReservation;

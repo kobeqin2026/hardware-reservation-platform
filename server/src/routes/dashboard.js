@@ -22,8 +22,19 @@ router.get('/stats', (req, res) => {
   const maintenance = db.prepare(`SELECT COUNT(*) as c FROM platforms WHERE status='maintenance'${projectFilter ? ' AND project=?' : ''}`).get(...(project ? [project] : [])).c;
   const backup = db.prepare(`SELECT COUNT(*) as c FROM platforms WHERE (status='backup' OR status='ft_reserved')${projectFilter ? ' AND project=?' : ''}`).get(...(project ? [project] : [])).c;
 
-  const activeTeams = db.prepare('SELECT COUNT(DISTINCT team_id) as c FROM reservations WHERE status=\'active\'').get().c;
-  const activeReservations = db.prepare("SELECT COUNT(*) as c FROM reservations WHERE status='active'").get().c;
+  // 活跃预约/活跃团队必须按项目过滤（之前是全局值，导致切换项目后这两项数字不变）
+  let activeTeams, activeReservations;
+  if (project) {
+    activeReservations = db.prepare(
+      "SELECT COUNT(*) as c FROM reservations r JOIN platforms p ON r.platform_id=p.id WHERE r.status='active' AND p.project=?"
+    ).get(project).c;
+    activeTeams = db.prepare(
+      "SELECT COUNT(DISTINCT r.team_id) as c FROM reservations r JOIN platforms p ON r.platform_id=p.id WHERE r.status='active' AND p.project=?"
+    ).get(project).c;
+  } else {
+    activeTeams = db.prepare("SELECT COUNT(DISTINCT team_id) as c FROM reservations WHERE status='active'").get().c;
+    activeReservations = db.prepare("SELECT COUNT(*) as c FROM reservations WHERE status='active'").get().c;
+  }
   const totalTeams = db.prepare('SELECT COUNT(*) as c FROM teams').get().c;
   const totalAllocs = db.prepare('SELECT COUNT(*) as c FROM stage_allocations WHERE stage_id=? AND platforms!=\'\'').get(currentStage).c;
 

@@ -39,7 +39,7 @@
           <span>操作日志</span>
         </el-menu-item>
       </el-menu>
-      <div class="version-bar">v1.1.0</div>
+      <div class="version-bar">v1.5.0</div>
     </el-aside>
 
     <el-container>
@@ -232,6 +232,8 @@ async function refreshAll() {
 }
 
 // ---- 项目管理 ----
+// 非 admin 角色只可见的项目白名单（运行时由 /api/config 下发，与后端 projects.js 的 env 白名单一致）
+const NON_ADMIN_VISIBLE_PROJECTS = ref([])
 const allProjects = ref([])
 const currentProject = ref('')
 const showNewProjectDialog = ref(false)
@@ -245,9 +247,13 @@ provide('currentProject', currentProject)
 
 async function loadProjects() {
   try {
-    const res = await getProjects()
-    const list = res.data.projects || []
-    if (list.length) allProjects.value = list
+    const role = currentUser.value?.role || 'guest'
+    const res = await getProjects(role)
+    let list = res.data.projects || []
+    // 兜底过滤：非 admin 只保留白名单项目（后端已按 role 过滤，这里再防一层）
+    const allow = NON_ADMIN_VISIBLE_PROJECTS.value || []
+    if (role !== 'admin' && allow.length) list = list.filter(p => allow.includes(p))
+    allProjects.value = list
     // 确保 currentProject 在列表中
     if (!allProjects.value.includes(currentProject.value)) {
       currentProject.value = allProjects.value[0]
@@ -330,6 +336,10 @@ async function handleDeleteProject() {
 }
 
 onMounted(async () => {
+  try {
+    const cfg = await fetch('/api/config').then(r => r.json())
+    if (cfg && Array.isArray(cfg.nonAdminVisibleProjects)) NON_ADMIN_VISIBLE_PROJECTS.value = cfg.nonAdminVisibleProjects
+  } catch (e) {}
   loadStage()
   await loadProjects()
   // 从 localStorage 恢复之前选中的项目

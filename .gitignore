@@ -15,3 +15,11 @@ server/data/day_allocations_export.json
 
 # 内网文档快照, 不得进公开仓
 Confluence_Page_Content.md
+
+# python bytecode & runtime batch result
+__pycache__/
+*.pyc
+server/src/data/asic_batch_last.json
+
+# 运行时数据（DB / 缓存 / 探针状态），不入库
+server/src/data/

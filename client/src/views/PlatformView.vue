@@ -5,6 +5,7 @@
         <div style="display:flex;align-items:center;justify-content:space-between;">
           <span style="font-weight:600;">平台列表 & 详情</span>
           <div style="display:flex;align-items:center;gap:8px;">
+            <el-button v-if="isAdmin" size="small" type="warning" :loading="batchFetching" @click="fetchAllAsic">一键获取所有ASIC</el-button>
             <el-button size="small" @click="showSshHelp">SSH 连接设置</el-button>
             <el-dropdown v-if="isAdmin" @command="handleNewPlatform">
               <el-button size="small" type="success" :icon="Plus">新增平台</el-button>
@@ -26,8 +27,9 @@
             <el-select v-if="isAdmin && row._editing" v-model="row._type" size="small" style="width:88px;">
               <el-option label="Socket" value="socket" />
               <el-option label="Solder Down" value="solder_down" />
+              <el-option label="OAM" value="oam" />
             </el-select>
-            <el-tag v-else :type="row.type === 'socket' ? 'primary' : 'warning'" size="small">{{ row.type === 'socket' ? 'Socket' : 'Solder Down' }}</el-tag>
+            <el-tag v-else :type="typeTagType(row.type)" size="small">{{ typeLabel(row.type) }}</el-tag>
           </template>
         </el-table-column>
         <el-table-column label="ASIC ID" min-width="140" show-overflow-tooltip>
@@ -39,14 +41,23 @@
               <div v-for="c in row._boundChips" :key="c.asic_id" style="font-size:11px;">{{ c.asic_id }}</div>
             </div>
             <span v-else style="color:#ccc;">-</span>
+            <el-button v-if="canManageReservations && !row._editing" size="small" type="primary" plain style="margin-top:4px;"
+              :loading="!!row._fetchingAsic" @click="fetchAsicId(row)"
+              title="SSH 平台 OS IP → 同步并编译 br_debug → 运行 gpu_debugger 获取 ASIC ID 并写回平台">获取ASIC</el-button>
+          </template>
+        </el-table-column>
+        <el-table-column label="已更新" width="80">
+          <template #default="{row}">
+            <el-tag :type="row.asicUpdated ? 'success' : 'info'" size="small"
+              :title="row.asicUpdated ? ('最近获取成功时间: ' + row.asicUpdatedAt) : '尚未通过「获取ASIC」更新'">{{ row.asicUpdated ? 'yes' : 'no' }}</el-tag>
           </template>
         </el-table-column>
         <el-table-column label="实验室位置" width="120">
           <template #default="{row}">
-            <el-select v-if="isAdmin && row._editing" v-model="row._location" size="small" style="width:105px;">
+            <el-select v-if="isAdmin && row._editing" v-model="row._location" size="small" style="width:120px;">
               <el-option label="十楼" value="十楼" />
               <el-option label="三楼" value="三楼" />
-              <el-option label="其他" value="其他" />
+              <el-option label="健康城102" value="健康城102" />
             </el-select>
             <el-tag v-else size="small" style="border:none;">{{ row.location || '-' }}</el-tag>
           </template>
@@ -60,13 +71,12 @@
         <el-table-column label="OS 信息" min-width="200">
           <template #default="{row}">
             <template v-if="isAdmin && row._editing">
-              <el-input v-model="row._os_ip" size="small" placeholder="IP" style="width:100%;margin-bottom:2px;" />
-              <el-input v-model="row._os" size="small" placeholder="OS" style="width:100%;margin-bottom:2px;" />
+              <el-input v-model="row._os_ip" size="small" placeholder="OS IP" style="width:100%;margin-bottom:2px;" />
               <el-input v-model="row._os_user" size="small" placeholder="用户" style="width:48%;margin-right:2%;" />
               <el-input v-model="row._os_pass" size="small" placeholder="密码" style="width:48%;" />
             </template>
-            <div v-else-if="row.config?.os" style="line-height:1.5;font-size:11px;">
-              <div style="font-family:monospace;">OS: {{ row.config.os }}</div>
+            <div v-else-if="row.config?.os || row.config?.ip" style="line-height:1.5;font-size:11px;">
+              <div v-if="row.config?.os" style="font-family:monospace;">OS: {{ row.config.os }}</div>
               <div style="display:flex;align-items:center;flex-wrap:wrap;gap:2px;">
                 <span style="color:#999;">IP:</span>
                 <span v-if="row.config?.ip" class="ssh-link" :title="'点击复制: ssh ' + (row.config.os_user || 'root') + '@' + row.config.ip" @click.stop="copyUserIp(row.config)">{{ row.config.ip }}</span>
@@ -109,7 +119,7 @@
                   @change="val => { if(!val) { row._jtag_box=''; row._jtag_ip=''; } }" />
               </div>
               <div v-if="row._jtag_connected" style="display:flex;flex-direction:column;gap:2px;">
-                <el-input v-model="row._jtag_box" size="small" placeholder="JTAG盒子" style="width:100%;" />
+                <el-input v-model="row._jtag_box" size="small" placeholder="JTAG ID" style="width:100%;" />
                 <el-input v-model="row._jtag_ip" size="small" placeholder="JTAG IP" style="width:100%;" />
               </div>
             </template>
@@ -294,7 +304,38 @@
       </template>
     </el-dialog>
 
-    <!-- SSH 连接设置帮助对话框 -->
+        <!-- 批量获取 ASIC ID 结果对话框 -->
+    <el-dialog v-model="asicBatchVisible" title="一键获取所有 ASIC ID 结果" width="780px">
+      <div style="margin-bottom:8px;font-size:13px;">
+        项目 <b>{{ asicBatchProject }}</b>：共 <b>{{ asicBatchResults.length }}</b> 台，
+        <span style="color:#67C23A;">成功 {{ asicBatchSuccess.length }} 台</span>，
+        <span style="color:#F56C6C;">失败 {{ asicBatchFail.length }} 台</span>，
+        <span style="color:#909399;">跳过 {{ asicBatchSkipped.length }} 台（维护中）</span>
+        <span v-if="asicBatchElapsed">（总耗时 {{ asicBatchElapsed }}s）</span>
+      </div>
+      <el-table :data="asicBatchResults" size="small" max-height="420" stripe>
+        <el-table-column prop="label" label="平台" width="90" />
+        <el-table-column label="结果" width="80">
+          <template #default="{row}">
+            <el-tag :type="row.skipped ? 'info' : (row.ok ? 'success' : 'danger')" size="small">{{ row.skipped ? '跳过' : (row.ok ? '成功' : '失败') }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="asicId" label="ASIC ID" width="150">
+          <template #default="{row}">{{ row.ok ? row.asicId : '-' }}</template>
+        </el-table-column>
+        <el-table-column prop="error" label="失败原因" min-width="260" show-overflow-tooltip>
+          <template #default="{row}">{{ row.ok ? '-' : row.error }}</template>
+        </el-table-column>
+        <el-table-column label="耗时(s)" width="80">
+          <template #default="{row}">{{ row.elapsedSec }}</template>
+        </el-table-column>
+      </el-table>
+      <template #footer>
+        <el-button type="primary" @click="asicBatchVisible = false">关闭</el-button>
+      </template>
+    </el-dialog>
+
+<!-- SSH 连接设置帮助对话框 -->
     <el-dialog v-model="sshHelpVisible" title="SSH 一键连接设置" width="620px">
       <div style="line-height:1.8;font-size:13px;">
         <p>平台 IP 的用法：<b>点击 IP 直接复制</b> <code>ssh user@10.0.0.11</code>（完整 SSH 命令）到剪贴板，粘贴到 <b>MobaXterm 快速连接（Quick Connect）</b>或任意终端即可发起 SSH；或用 IP 旁的「复制」菜单复制 <b>MobaXterm 链接（含密码）</b> <code>ssh://user:pass@10.0.0.11</code>，给任何客户端/同事直接使用。</p>
@@ -334,7 +375,7 @@
           <el-select v-model="configForm.location" placeholder="选择实验室位置" style="width:100%;">
             <el-option label="十楼" value="十楼" />
             <el-option label="三楼" value="三楼" />
-            <el-option label="其他" value="其他" />
+            <el-option label="健康城102" value="健康城102" />
             <el-option label="未设置" value="" />
           </el-select>
         </el-form-item>
@@ -560,7 +601,7 @@ import { ref, computed, onMounted, inject } from 'vue'
 import { Plus } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '@/api'
-import { getPlatforms, getPlatformDetail, updatePlatformStatus, updatePlatformConfig, reservePlatform, getStages, createChip, updateChip, deleteChip } from '@/api'
+import { getPlatforms, getPlatformDetail, updatePlatformStatus, updatePlatformConfig, reservePlatform, getStages, createChip, updateChip, deleteChip, fetchPlatformAsic, fetchAllPlatformAsic } from '@/api'
 
 const currentProject = inject('currentProject', ref(''))
 
@@ -795,6 +836,12 @@ function statusLabel(st) {
   return map[st] || st
 }
 
+// 平台类型: socket / solder_down / oam（OAM 板卡）
+const PLATFORM_TYPE_LABEL = { socket: 'Socket', solder_down: 'Solder Down', oam: 'OAM' }
+const PLATFORM_TYPE_TAG = { socket: 'primary', solder_down: 'warning', oam: 'success' }
+function typeLabel(t) { return PLATFORM_TYPE_LABEL[t] || 'Solder Down' }
+function typeTagType(t) { return PLATFORM_TYPE_TAG[t] || 'warning' }
+
 async function loadData() {
   try {
     loadDayAlloc()
@@ -821,6 +868,75 @@ async function loadData() {
     currentStage.value = res.data.currentStage || ''
   } catch(e) {
     ElMessage.error('加载失败')
+  }
+}
+
+// 一键获取当前项目所有平台 ASIC ID（仅 admin）
+const batchFetching = ref(false)
+const asicBatchVisible = ref(false)
+const asicBatchResults = ref([])
+const asicBatchProject = ref('')
+const asicBatchElapsed = ref(0)
+const asicBatchSuccess = computed(() => asicBatchResults.value.filter(r => r.ok))
+const asicBatchFail = computed(() => asicBatchResults.value.filter(r => !r.ok && !r.skipped))
+const asicBatchSkipped = computed(() => asicBatchResults.value.filter(r => r.skipped))
+async function fetchAllAsic() {
+  if (!isAdmin.value) return
+  const proj = currentProject.value
+  const total = sortedPlatforms.value.filter(p => p.status !== 'maintenance').length
+  try {
+    await ElMessageBox.confirm(
+      `将对项目「${proj}」的 ${total} 台非维护平台依次 SSH 获取 ASIC ID（维护中的平台自动跳过；已有 br_debug 的直接运行，没有的会 clone 并编译，可能耗时较久），获取结果会逐台写回并列出成功/失败原因。确认继续？`,
+      '一键获取所有 ASIC ID',
+      { confirmButtonText: '开始获取', cancelButtonText: '取消', type: 'warning' }
+    )
+  } catch (e) { return }
+  batchFetching.value = true
+  try {
+    const res = await fetchAllPlatformAsic(proj)
+    const data = res.data || {}
+    if (!data.success) {
+      ElMessage.error('批量获取失败：' + (data.error || '未知错误'))
+      return
+    }
+    asicBatchProject.value = data.project || proj
+    asicBatchElapsed.value = data.elapsedSec || 0
+    asicBatchResults.value = data.results || []
+    asicBatchVisible.value = true
+    ElMessage[data.failCount ? 'warning' : 'success'](`共 ${data.total} 台：成功 ${data.successCount} 台，失败 ${data.failCount} 台` + (data.skippedCount ? `，跳过 ${data.skippedCount} 台（维护中）` : ''))
+    await loadData()
+  } catch (e) {
+    ElMessage.error('批量获取失败：' + (e.response?.data?.error || e.message))
+  } finally {
+    batchFetching.value = false
+  }
+}
+
+// 获取 ASIC ID（admin / Domain Owner）：后端 SSH 平台 OS → 同步/编译 br_debug → gpu_debugger 取值 → 写回平台
+async function fetchAsicId(row) {
+  if (!canManageReservations.value) return
+  const ip = row.config?.ip || row._os_ip || '未配置'
+  try {
+    await ElMessageBox.confirm(
+      `将通过 SSH 登录 ${row.label} 的 OS IP（${ip}），同步并编译 br_debug，再运行 gpu_debugger 获取 ASIC ID，首次编译可能需要几分钟。获取成功后会写回该平台的 ASIC ID。确认继续？`,
+      '获取 ASIC ID',
+      { confirmButtonText: '开始获取', cancelButtonText: '取消', type: 'warning' }
+    )
+  } catch (e) { return }
+  row._fetchingAsic = true
+  try {
+    const res = await fetchPlatformAsic(row.id)
+    const data = res.data || {}
+    if (data.success) {
+      ElMessage.success(`${row.label} 获取成功，ASIC ID: ${data.asicId}（已写回平台）`)
+      await loadData()
+    } else {
+      ElMessage.error('获取失败：' + (data.error || '未知错误'))
+    }
+  } catch (e) {
+    ElMessage.error('获取失败：' + (e.response?.data?.error || e.message))
+  } finally {
+    row._fetchingAsic = false
   }
 }
 

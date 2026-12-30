@@ -49,7 +49,7 @@ function initTables() {
     CREATE TABLE IF NOT EXISTS platforms (
       id TEXT PRIMARY KEY,
       label TEXT NOT NULL,                -- BU1, BU2, BU3, BU4
-      type TEXT NOT NULL DEFAULT 'socket' CHECK(type IN ('socket','solder_down')),
+      type TEXT NOT NULL DEFAULT 'socket' CHECK(type IN ('socket','solder_down','oam')),
       project TEXT NOT NULL DEFAULT 'default-project',  -- 所属项目(env DEFAULT_PROJECT 注入默认)
       status TEXT NOT NULL DEFAULT 'idle' CHECK(status IN ('idle','in_use','maintenance','ft_reserved','backup')),
       location TEXT DEFAULT '',
@@ -234,11 +234,77 @@ function initTables() {
         console.log('[migrate] added type column to platforms');
       }
 
+      // 放宽 platforms.type 的 CHECK 约束，允许 'oam'（OAM 板卡类型）
+      // SQLite 不能 ALTER 已存在的 CHECK，只能整表重建；幂等：仅当现有建表语句不含 oam 时执行
+      const platSql = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='platforms'").get();
+      if (platSql && platSql.sql && !/\(\s*'socket'\s*,\s*'solder_down'\s*,\s*'oam'\s*\)/.test(platSql.sql)) {
+        console.log('[migrate] rebuilding platforms to allow type=oam');
+        const before = db.prepare('SELECT COUNT(*) as c FROM platforms').get().c;
+        db.pragma('foreign_keys = OFF');
+        try {
+          db.exec('BEGIN');
+          db.exec(`
+            CREATE TABLE platforms_new (
+              id TEXT PRIMARY KEY,
+              label TEXT NOT NULL,
+              type TEXT NOT NULL DEFAULT 'socket' CHECK(type IN ('socket','solder_down','oam')),
+              project TEXT NOT NULL DEFAULT 'default-project',
+              status TEXT NOT NULL DEFAULT 'idle' CHECK(status IN ('idle','in_use','maintenance','ft_reserved','backup')),
+              location TEXT DEFAULT '',
+              config_json TEXT DEFAULT '{}',
+              created_at TEXT DEFAULT (datetime('now','localtime')),
+              updated_at TEXT DEFAULT (datetime('now','localtime'))
+            )
+          `);
+          db.exec('INSERT INTO platforms_new (id,label,type,project,status,location,config_json,created_at,updated_at) SELECT id,label,type,project,status,location,config_json,created_at,updated_at FROM platforms');
+          const after = db.prepare('SELECT COUNT(*) as c FROM platforms_new').get().c;
+          if (after !== before) throw new Error(`platforms rebuild row count mismatch ${before} -> ${after}`);
+          // 安全网: 重建前把旧表整表留一份 platforms_old_<时间戳>，DROP 后仍可回溯（防外部连接 WAL 未落盘导致丢行）
+          const stamp = new Date().toISOString().replace(/[-:T.]/g, '').slice(0, 14);
+          db.exec(`CREATE TABLE IF NOT EXISTS platforms_old_${stamp} AS SELECT * FROM platforms`);
+          db.exec('DROP TABLE platforms');
+          db.exec('ALTER TABLE platforms_new RENAME TO platforms');
+          db.exec('COMMIT');
+          console.log(`[migrate] platforms rebuilt (${after} rows), type=oam now allowed; old copy -> platforms_old_${stamp}`);
+        } catch (e) {
+          try { db.exec('ROLLBACK'); } catch (_) {}
+          throw e;
+        } finally {
+          db.pragma('foreign_keys = ON');
+        }
+      }
+
+      // 实验室位置历史值更名: '其他' -> '健康城102'（2026-11-02 要求: 三楼以外统一写 健康城102）
+      const legacyLoc = db.prepare("SELECT COUNT(*) AS c FROM platforms WHERE location='其他'").get().c;
+      if (legacyLoc > 0) {
+        db.prepare("UPDATE platforms SET location='健康城102', updated_at=datetime('now','localtime') WHERE location='其他'").run();
+        console.log(`[migrate] renamed platform location 其他 -> 健康城102 (${legacyLoc} rows)`);
+      }
+
       // 为 reservations 表添加 reserve_end_at 列（按小时预约的到期自动释放时间）
       const rsvCols = db.prepare("PRAGMA table_info('reservations')").all();
+      if (!rsvCols.find(c => c.name === 'release_reason')) {
+        db.exec("ALTER TABLE reservations ADD COLUMN release_reason TEXT DEFAULT ''");
+        console.log('[migrate] added release_reason column to reservations');
+      }
       if (!rsvCols.find(c => c.name === 'reserve_end_at')) {
         db.exec("ALTER TABLE reservations ADD COLUMN reserve_end_at TEXT");
         console.log('[migrate] added reserve_end_at column to reservations');
+      }
+      // 2026-12-29: JTAG 占用标记（到 utc/local 'YYYY-MM-DD HH:MM:SS'）。JTAG 跑 pattern 时 Ubuntu 无业务进程，
+      // 靠这个把该预约视为“使用中”，不看空闲计时、不自动回收
+      if (!rsvCols.find(c => c.name === 'jtag_until')) {
+        db.exec("ALTER TABLE reservations ADD COLUMN jtag_until TEXT");
+        console.log('[migrate] added jtag_until column to reservations');
+      }
+      // 2026-12-29: JTAG 占用时选了哪个 JTAG 盒（编号/名称 + IP），一起记在预约上
+      if (!rsvCols.find(c => c.name === 'jtag_box')) {
+        db.exec("ALTER TABLE reservations ADD COLUMN jtag_box TEXT DEFAULT ''");
+        console.log('[migrate] added jtag_box column to reservations');
+      }
+      if (!rsvCols.find(c => c.name === 'jtag_ip')) {
+        db.exec("ALTER TABLE reservations ADD COLUMN jtag_ip TEXT DEFAULT ''");
+        console.log('[migrate] added jtag_ip column to reservations');
       }
     }
 

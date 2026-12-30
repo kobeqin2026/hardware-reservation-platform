@@ -2,6 +2,75 @@
 
 ## 版本历史
 
+### v1.5.0 — 平台真实使用状态监控 + 空闲自动释放 + JTAG 占用标记 + 专用平台 tag (2026-12-30)
+
+#### 新功能
+
+**① 平台真实使用状态监控（SSH 探针）**
+- `GET /api/usage/watch?project=`：对 `USAGE_WATCH_PLATFORMS` 指定的平台并发 SSH 采样（默认 4 路并发、45s 内存缓存），返回每台的状态 / 使用人 / 业务进程 / 空闲计时
+- 探针脚本 `server/src/utils/usage_probe.py`（paramiko，Node spawn + stdin/stdout JSON）：采集 `who -u` 交互会话、`ps -eo user,pid,ppid,pcpu,pmem,etimes,time,tty,args` 进程树、`/proc/loadavg`、GPU 利用率（`brsmi` / `nvidia-smi`）、`ss` 22 端口对端、`last -F`，单次 SSH 输出一个 JSON
+- 四态：`busy`（有业务进程）/ `login_idle`（只登录没跑东西）/ `free`（无人无进程）/ `unknown`（采不到）
+- 判定为**黑名单制**：内核线程、systemd 家族、sshd、cron、桌面/编辑器（vim/less/top/tmux…）、一次性诊断命令（ps/top/ls/cat/grep/df/ifconfig/…）算噪声，其余非系统进程即业务进程；`login_idle` 只作辅助，不把“登录没干活”当使用中
+- 使用人反推：登录来源 IP → PTR 主机名 → 正则提取工号 → JIRA `user/picker` 取 displayName（PTR 缓存 10min、姓名缓存 12h；JIRA 凭据从环境变量或 `~/skills/.env` 读）；进程归属优先级：tty 会话 → 非交互 SSH 对端（`ss` 唯一 peer）→ 进程启动前最后登录会话 → 唯一登录人 / 最近登录记录 / 记忆兜底（推断类带 `[推测:…]` 标注）
+- 采集失败 **15 分钟退避**（`USAGE_FAIL_RETRY_MIN`）：期间不再 SSH、`/watch` 回缓存并给 `next_retry_at`；手动 `POST /api/usage/probe/:id` 可立即重试
+- 看板平台卡片：状态圆点+会话数 / 使用人 / 业务进程（`进程名[使用人]`）/ 空闲计时（本地 15s tick，`空闲 N/30 分钟 · 剩 M 分钟（HH:MM:SS 释放）`）；明细看 tooltip（采集耗时、认证方式、会话列表、进程列表含归属依据）
+
+**② 空闲超 30 分钟自动释放**
+- 定时扫描（`USAGE_SCAN_MS`，默认 120s）+ 启动 15s 后首跑；连续 `USAGE_IDLE_MINUTES`（默认 30）分钟 `free/login_idle` → 自动完成活跃预约（复用 `completeReservation`，含排队接替与 `platform_logs`），释放原因写入 `reservations.release_reason`
+- 空闲计时**落盘**（`server/src/data/usage_idle_state.json`）→ 服务重启不重置；`unknown` 期间**暂停**不清零（恢复后顺延）；`busy/jtag` 清零；变化都有 `[usage-idle]` 日志
+- `USAGE_RECLAIM_ENABLED=0` 可关闭；`POST /api/usage/reclaim-now` 手动跑一次
+
+**③ 监控专用 SSH 密钥下发**
+- `POST /api/usage/deploy-key/:id`：用平台登记密码登录一次 → 备份 `~/.ssh/authorized_keys` → 幂等追加一行带限制的监控公钥（`from="<server-ip>",no-pty,no-agent-forwarding,no-port-forwarding,no-X11-forwarding`）→ 立即用私钥验证
+- 探针认证顺序：密钥（`HW_USAGE_SSH_KEY`，默认 `~/.ssh/id_ed25519_hwusage`）→ 密码兜底 → 都失败才算 `unknown`；平台改密码不影响监控
+
+**④ JTAG 占用标记（JTAG 跑 pattern 时主机侧没有业务进程）**
+- `POST /api/usage/jtag/:id { minutes?, stop?, box?, box_ip? }`：把当前活跃预约标成「JTAG 占用」，期间不计空闲、不自动释放；已有未过期标记时 `minutes` 按**顺延**算（总上限 now+24h）
+- `GET /api/usage/jtag-boxes`：从平台配置汇总可选 JTAG 盒清单
+- 看板卡片：状态紫色「JTAG 占用」+「JTAG 占用至 HH:MM · 盒 xxx」；一行控件 = JTAG 盒下拉（默认该平台登记的盒）+ 时长下拉（1/2/3/4/6/8/12h）+「🛠 JTAG 占用 / 延长」+「结束」
+
+**⑤ 专用平台 tag（长期专用平台排除在回收规则之外）**
+- 平台 `config_json.tags`（数组）；`PATCH /api/platforms/:id/tags {tags:[...]}`；看板卡片标题下显示 tag 徽标 +「🏷 打tag」入口
+- 有 tag 的平台 `usage.exempt=true`：不计空闲、不参与自动回收，卡片固定显示「专用平台（tag）· 不参与空闲自动释放」
+
+**⑥ 其它改进**
+- 历史记录新增「释放原因」列，默认按释放时间倒序，可切「按预约时间」
+- 平台支持 `oam` 类型；实验室位置白名单校验（历史值自动迁移）；OS IP 合并显示、看板显示 JTAG 编号/账号可点击复制
+- 获取 ASIC ID：`POST /api/platforms/:id/fetch-asic`、`POST /api/platforms/fetch-asic-all`（批量并发、跳过维护中平台），平台列表新增「已更新」列
+- 非 admin 项目白名单改走 env `NON_ADMIN_VISIBLE_PROJECTS`，由 `GET /api/config` 下发（仓库内不硬编码项目名）
+- 新增 `GET /api/config`（运行时配置：白名单 / 监控平台清单 / 空闲阈值）
+
+#### 新增环境变量
+
+| 变量 | 说明 | 默认 |
+|------|------|------|
+| `USAGE_WATCH_PLATFORMS` | 需要监控的平台 id（逗号分隔） | 空（不监控） |
+| `USAGE_IDLE_MINUTES` | 空闲多少分钟后自动释放 | `30` |
+| `USAGE_SCAN_MS` | 定时扫描间隔(ms) | `120000` |
+| `USAGE_RECLAIM_ENABLED` | `0` = 关闭自动回收 | `1` |
+| `USAGE_FAIL_RETRY_MIN` | 采集失败退避重试(分钟) | `15` |
+| `USAGE_CACHE_TTL_MS` | `/watch` 缓存 TTL(ms) | `45000` |
+| `HW_USAGE_SSH_KEY` | 监控专用私钥路径 | `~/.ssh/id_ed25519_hwusage` |
+| `HW_USAGE_KEY_FROM_IP` | 下发公钥时限制的来源 IP | 空 |
+| `NON_ADMIN_VISIBLE_PROJECTS` | 非 admin 可见项目白名单 | 空 |
+| `BR_DEBUG_REPO_URL` | 获取 ASIC ID 时使用的调试工具仓库 | 占位地址 |
+
+#### 新增 API
+
+- `GET /api/usage/watch?project=` — 平台实时使用状态（看板）
+- `POST /api/usage/probe/:id` / `POST /api/usage/probe-all` — 单台 / 批量手动采样
+- `POST /api/usage/deploy-key/:id` — 下发监控公钥
+- `POST /api/usage/jtag/:id`、`GET /api/usage/jtag-boxes` — JTAG 占用标记 / 可选盒清单
+- `POST /api/usage/reclaim-now` — 手动触发一次回收扫描
+- `PATCH /api/platforms/:id/tags` — 设置平台 tag
+- `GET /api/config` — 运行时配置
+
+#### 升级说明
+
+- 新增依赖：`python3` + `paramiko`（探针 / 下发公钥脚本）
+- 建议用 `pm2 start ecosystem.config.js` 启动（`ecosystem.config.js` 会把 `~/skills/.env` 载入进程环境）；改 env 后 `pm2 restart hardware-reservation --update-env`
+- DB 自动迁移（幂等）：`reservations` 新增 `release_reason` / `jtag_until` / `jtag_box` / `jtag_ip` 列
+
 ### v1.3.0 — 排队预约系统 + 按小时/长期预约 + 自动释放 (2026-10-27)
 
 #### 新功能
@@ -175,7 +244,7 @@
 
 **平台列表页面扩展**
 - **11 列合并显示**：平台 / 类型 / ASIC ID / 实验室位置 / 主板 / OS 信息（IP+MAC+用户名密码） / BMC 信息（IP+MAC+用户名密码） / JTAG 信息（编号+IP+MAC） / 预分配团队 / 当前活跃 / 操作
-- **类型/实验室位置表格内直接编辑**：admin 可下拉选择（socket/solder_down；三楼/十楼/其他），非 admin 只读
+- **类型/实验室位置表格内直接编辑**：admin 可下拉选择（socket/solder_down/oam；三楼/十楼/健康城102），非 admin 只读；三楼以外的实验室位置统一写「健康城102」（历史值「其他」已自动迁移）
 - **JTAG 条件显示**：仅 `jtag_enabled=true` 时显示 JTAG 行
 - **详情弹窗芯片 tab 精简**：4 列（平台 / ASIC ID / 芯片型号 / 编辑/删除操作）
 - **预分配团队只读**：移除旧的"编辑预分配团队"对话框，数据由团队分配页面统一管理
